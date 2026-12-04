@@ -5,6 +5,7 @@
 //! - `parser`: Winnow-based parser that turns `.la` source text into an AST
 //! - `ir`: typed relational intermediate representation
 //! - `lower`: lowering pass from AST to IR
+//! - `sql`: SQL code generation from IR
 //!
 //! The public `parse_file` function is the main entry point for parsing.
 
@@ -16,7 +17,8 @@ pub mod ir;
 pub mod lower;
 /// Parser implementation for the v0 La surface syntax.
 pub mod parser;
+/// SQL code generation.
+pub mod sql;
 
 // Re-export the top-level parse function so callers can use `la::parse_file(...)`.
 pub use parser::parse_file;
-

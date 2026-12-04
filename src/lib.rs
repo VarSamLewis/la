@@ -6,6 +6,7 @@
 //! - `ir`: typed relational intermediate representation
 //! - `lower`: lowering pass from AST to IR
 //! - `sql`: SQL code generation from IR
+//! - `exec`: DuckDB execution helpers
 //!
 //! The public `parse_file` function is the main entry point for parsing.
 
@@ -17,6 +18,8 @@ pub mod ir;
 pub mod lower;
 /// Parser implementation for the v0 La surface syntax.
 pub mod parser;
+/// DuckDB execution helpers.
+pub mod exec;
 /// SQL code generation.
 pub mod sql;
 

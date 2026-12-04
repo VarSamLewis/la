@@ -65,5 +65,5 @@ GROUP BY c.CUSTOMER_ID;
 - **Schemas are declared in La**. The compiler uses these declarations for type checking and SQL generation.
 - **DuckDB is the v0 validation target**. Compiled SQL should be executable by DuckDB against matching tables.
 - **Deferred query execution**. Query pipelines compile to SQL and execute only at explicit run/materialization boundaries.
-- **Ambiguity should be explicit**. After joins, unqualified column references that map to multiple columns should produce a clear error in v0 unless a resolution rule is specified.
+- **Ambiguity is currently leftmost-first in v0**. After joins, an unqualified column reference like `.CUSTOMER_ID` resolves to the first matching field in schema order. This keeps the v0 example ergonomic; a future version should make ambiguity explicit/configurable.
 - **v0 is intentionally small**. ADTs, pattern matching, row polymorphism, modules/imports, general user-defined functions, and non-DuckDB backends are deferred.

@@ -1,0 +1,198 @@
+//! Abstract Syntax Tree (AST) for the v0 La surface syntax.
+//!
+//! These types represent the structure of parsed `.la` source files. They are
+//! intentionally parse-oriented and lightweight: they preserve what was written
+//! in source, but do not yet perform type checking or lower into the relational
+//! IR described in `ir.md`.
+
+/// A parsed La source file.
+///
+/// A file is a sequence of top-level items in source order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    /// Top-level declarations and expressions in the file.
+    pub items: Vec<Item>,
+}
+
+/// A top-level item in a La file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    /// A schema/type declaration, e.g. `type Customer = { ... }`.
+    TypeDecl(TypeDecl),
+    /// A name binding, e.g. `let customers = table<Customer>("CUSTOMER")`.
+    Let(LetBinding),
+    /// A bare expression, e.g. the final pipeline query in the v0 example.
+    Expr(Expr),
+}
+
+/// A type declaration that defines a named row/schema shape.
+///
+/// Example:
+/// ```la
+/// type Customer = {
+///     CUSTOMER_ID: Int,
+///     NAME: String
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeDecl {
+    /// The declared type name, such as `Customer`.
+    pub name: String,
+    /// The fields/columns that make up this row type.
+    pub fields: Vec<Field>,
+}
+
+/// A single field inside a type declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    /// The field/column name, such as `CUSTOMER_ID`.
+    pub name: String,
+    /// The field's declared type reference, such as `Int`.
+    pub ty: TypeRef,
+}
+
+/// A reference to a named type.
+///
+/// For v0 this is just an identifier like `Int`, `String`, or `Decimal`.
+/// More complex type forms (Option, List, generics, etc.) can be added later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeRef {
+    /// The referenced type name.
+    pub name: String,
+}
+
+/// A `let` binding that assigns a name to an expression.
+///
+/// Example:
+/// ```la
+/// let customers = table<Customer>("CUSTOMER")
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LetBinding {
+    /// The bound variable name.
+    pub name: String,
+    /// The expression whose value is bound to `name`.
+    pub value: Expr,
+}
+
+/// An expression in the v0 La syntax.
+///
+/// This enum mixes scalar expressions, relation-producing expressions, and a few
+/// syntax-specific forms (like pipeline steps' aggregate bodies/lambdas) to keep
+/// the v0 parser simple.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expr {
+    /// A plain identifier, e.g. `customers` or `sales`.
+    Ident(String),
+
+    /// A string literal, e.g. `"CUSTOMER"`.
+    String(String),
+
+    /// An integer literal, e.g. `42`.
+    Int(i64),
+
+    /// An unqualified column reference in pipeline context, e.g. `.AMOUNT`.
+    ColumnRef(String),
+
+    /// A qualified column reference, e.g. `c.CUSTOMER_ID`.
+    QualifiedColumn {
+        /// The relation/alias qualifier, such as `c` or `s`.
+        relation: String,
+        /// The column name, such as `CUSTOMER_ID`.
+        name: String,
+    },
+
+    /// A table source expression, e.g. `table<Customer>("CUSTOMER")`.
+    ///
+    /// The type argument supplies the La-declared schema; the string names the
+    /// physical table/catalog object.
+    Table {
+        /// The declared row type for this table.
+        ty: TypeRef,
+        /// The physical table name.
+        name: String,
+    },
+
+    /// A function/call expression, e.g. `avg(.AMOUNT)`.
+    Call {
+        /// The called function name.
+        name: String,
+        /// Argument expressions passed to the function.
+        args: Vec<Expr>,
+    },
+
+    /// A binary operator expression, e.g. `c.CUSTOMER_ID == s.CUSTOMER_ID`.
+    Binary {
+        /// Left-hand operand.
+        left: Box<Expr>,
+        /// Operator to apply.
+        op: BinaryOp,
+        /// Right-hand operand.
+        right: Box<Expr>,
+    },
+
+    /// A pipeline expression.
+    ///
+    /// Example:
+    /// ```la
+    /// customers
+    /// |> left_join(...)
+    /// |> group_by(.CUSTOMER_ID)
+    /// ```
+    Pipeline {
+        /// The initial/head expression that feeds the pipeline.
+        head: Box<Expr>,
+        /// Pipeline steps applied in order.
+        steps: Vec<PipelineStep>,
+    },
+
+    /// An aggregate body used by the `aggregate { ... }` step.
+    ///
+    /// This is represented as an expression so it can be passed as a pipeline
+    /// step argument in the current simple AST.
+    AggregateBody {
+        /// Named aggregate output fields.
+        fields: Vec<AggregateField>,
+    },
+
+    /// A lambda expression, used by joins in v0.
+    ///
+    /// Example: `(c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID`
+    Lambda {
+        /// Parameter names in declaration order.
+        params: Vec<String>,
+        /// Lambda body expression.
+        body: Box<Expr>,
+    },
+}
+
+/// Supported binary operators in v0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BinaryOp {
+    /// Equality comparison (`==`).
+    Eq,
+}
+
+/// One step in a pipeline.
+///
+/// v0 keeps steps generic (`name` + `args`) so parsing is straightforward.
+/// Semantic validation/lowering can later interpret known steps like
+/// `left_join`, `group_by`, and `aggregate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineStep {
+    /// The step name, e.g. `left_join`.
+    pub name: String,
+    /// Arguments passed to the step.
+    pub args: Vec<Expr>,
+}
+
+/// A named field inside an `aggregate { ... }` body.
+///
+/// Example: `AVG_AMOUNT = avg(.AMOUNT)`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AggregateField {
+    /// Output field name for this aggregate.
+    pub name: String,
+    /// Expression used to compute the aggregate value.
+    pub expr: Expr,
+}

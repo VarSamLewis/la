@@ -266,17 +266,30 @@ fn validate_expr(expr: &ir::Expr, scope: &[ir::Field]) -> Result<(), String> {
             }
             Ok(())
         }
-        ir::Expr::Case { subject, arms } => {
+        ir::Expr::Case {
+            subject,
+            arms,
+            invalid,
+        } => {
             validate_expr(subject, scope)?;
             if arms.is_empty() {
                 return Err("match requires at least one arm".to_string());
             }
             let subject_ty = infer_expr_type(subject, scope)?;
-            if !matches!(subject_ty, ir::Type::Enum(_)) {
-                return Err("match subject must have an enum type".to_string());
+            if !matches!(subject_ty, ir::Type::Enum(_) | ir::Type::Adt(_)) {
+                return Err("match subject must have an ADT type".to_string());
+            }
+            if let Some(invalid) = invalid {
+                validate_expr(invalid, scope)?;
             }
             let mut result_ty: Option<ir::Type> = None;
             for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    validate_expr(guard, scope)?;
+                    if infer_expr_type(guard, scope)? != ir::Type::Bool {
+                        return Err("match guard must have type Bool".to_string());
+                    }
+                }
                 validate_expr(&arm.value, scope)?;
                 let ty = infer_expr_type(&arm.value, scope)?;
                 if let Some(expected) = &result_ty {
@@ -295,6 +308,8 @@ fn validate_expr(expr: &ir::Expr, scope: &[ir::Field]) -> Result<(), String> {
             }
             Ok(())
         }
+        ir::Expr::IsNull { expr, .. } => validate_expr(expr, scope),
+        ir::Expr::FieldAccess { expr, .. } => validate_expr(expr, scope),
     }
 }
 
@@ -427,5 +442,7 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             .map(|arm| infer_expr_type(&arm.value, scope))
             .unwrap_or_else(|| Err("match requires at least one arm".to_string())),
         ir::Expr::Construct { ty, .. } => Ok(ir::Type::Adt(ty.clone())),
+        ir::Expr::IsNull { .. } => Ok(ir::Type::Bool),
+        ir::Expr::FieldAccess { ty, .. } => Ok(ty.clone()),
     }
 }

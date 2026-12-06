@@ -328,10 +328,20 @@ fn rewrite_expr(expr: &mut ir::Expr, rewrites: &[ColumnRewrite]) {
             rewrite_expr(left, rewrites);
             rewrite_expr(right, rewrites);
         }
-        ir::Expr::Case { subject, arms } => {
+        ir::Expr::Case {
+            subject,
+            arms,
+            invalid,
+        } => {
             rewrite_expr(subject, rewrites);
             for arm in arms {
+                if let Some(guard) = &mut arm.guard {
+                    rewrite_expr(guard, rewrites);
+                }
                 rewrite_expr(&mut arm.value, rewrites);
+            }
+            if let Some(invalid) = invalid {
+                rewrite_expr(invalid, rewrites);
             }
         }
         ir::Expr::Construct { fields, .. } => {
@@ -339,6 +349,8 @@ fn rewrite_expr(expr: &mut ir::Expr, rewrites: &[ColumnRewrite]) {
                 rewrite_expr(value, rewrites);
             }
         }
+        ir::Expr::IsNull { expr, .. } => rewrite_expr(expr, rewrites),
+        ir::Expr::FieldAccess { expr, .. } => rewrite_expr(expr, rewrites),
         ir::Expr::Literal(_) => {}
     }
 }
@@ -630,5 +642,158 @@ invoices |> select {
 
         let optimized = backend.optimize_plan(&plan).unwrap();
         assert_eq!(optimized, plan);
+    }
+
+    #[test]
+    fn matching_invalid_stored_adt_values_raises_runtime_error() {
+        let source = r#"
+type Contact = Email { address: String } | Phone { number: String }
+type Payment = Card { last4: String, billing: Contact } | BankTransfer { reference: String }
+type Invoice = { PAYMENT: Payment }
+let invoices = table<Invoice>("INVOICES")
+invoices |> select {
+    RESULT = match .PAYMENT {
+        Card { last4 } -> last4,
+        BankTransfer { reference } -> reference
+    }
+}
+"#;
+        let plan = crate::lower::lower_file(&crate::parse_file(source).unwrap())
+            .unwrap()
+            .remove(0);
+        let sql = crate::sql::emit_sql(&plan).unwrap();
+        let backend = DuckDbBackend::open(":memory:").unwrap();
+        backend
+            .connection
+            .execute_batch(
+                "CREATE TABLE INVOICES (PAYMENT_TAG VARCHAR, PAYMENT_CARD_LAST4 VARCHAR, PAYMENT_CARD_BILLING_TAG VARCHAR, PAYMENT_CARD_BILLING_EMAIL_ADDRESS VARCHAR, PAYMENT_CARD_BILLING_PHONE_NUMBER VARCHAR, PAYMENT_BANK_TRANSFER_REFERENCE VARCHAR);\
+                 INSERT INTO INVOICES VALUES ('Unknown', NULL, NULL, NULL, NULL, NULL);",
+            )
+            .unwrap();
+        let error = backend.run(&sql).unwrap_err();
+        assert!(error.contains("invalid ADT value"), "{error}");
+    }
+
+    #[test]
+    fn matching_row_with_missing_active_payload_raises_runtime_error() {
+        let source = r#"
+type Status = Pending { reason: String } | Complete { receipt: String }
+type Task = { STATUS: Status }
+let tasks = table<Task>("TASKS")
+tasks |> select {
+    VALUE = match .STATUS {
+        Pending { reason } -> reason,
+        Complete { receipt } -> receipt
+    }
+}
+"#;
+        let plan = crate::lower::lower_file(&crate::parse_file(source).unwrap())
+            .unwrap()
+            .remove(0);
+        let sql = crate::sql::emit_sql(&plan).unwrap();
+        let backend = DuckDbBackend::open(":memory:").unwrap();
+        backend
+            .connection
+            .execute_batch(
+                "CREATE TABLE TASKS (STATUS_TAG VARCHAR, STATUS_PENDING_REASON VARCHAR, STATUS_COMPLETE_RECEIPT VARCHAR);\
+                 INSERT INTO TASKS VALUES ('Pending', NULL, NULL);",
+            )
+            .unwrap();
+        let error = backend.run(&sql).unwrap_err();
+        assert!(error.contains("invalid ADT value"), "{error}");
+    }
+
+    #[test]
+    fn matching_row_with_inactive_payload_populated_raises_runtime_error() {
+        let source = r#"
+type Outcome = Success { value: String } | Failure { reason: String }
+type Row = { RESULT: Outcome }
+let rows = table<Row>("ROWS")
+rows |> select {
+    VALUE = match .RESULT {
+        Success { value } -> value,
+        Failure { reason } -> reason
+    }
+}
+"#;
+        let plan = crate::lower::lower_file(&crate::parse_file(source).unwrap())
+            .unwrap()
+            .remove(0);
+        let sql = crate::sql::emit_sql(&plan).unwrap();
+        let backend = DuckDbBackend::open(":memory:").unwrap();
+        backend
+            .connection
+            .execute_batch(
+                "CREATE TABLE ROWS (RESULT_TAG VARCHAR, RESULT_SUCCESS_VALUE VARCHAR, RESULT_FAILURE_REASON VARCHAR);\
+                 INSERT INTO ROWS VALUES ('Success', 'good', 'should-be-null');",
+            )
+            .unwrap();
+        let error = backend.run(&sql).unwrap_err();
+        assert!(error.contains("invalid ADT value"), "{error}");
+    }
+
+    #[test]
+    fn constructor_subject_can_be_matched_at_runtime() {
+        let source = r#"
+type Contact = Email { address: String } | Phone { number: String }
+type Payment = Card { billing: Contact } | BankTransfer { reference: String }
+type Row = { ID: Int }
+let rows = table<Row>("ROWS")
+rows |> select {
+    VALUE = match Card { billing = Email { address = "x@example.com" } } {
+        Card { billing } -> match billing {
+            Email { address } -> address,
+            Phone { number } -> number
+        },
+        BankTransfer { reference } -> reference
+    }
+}
+"#;
+        let plan = crate::lower::lower_file(&crate::parse_file(source).unwrap())
+            .unwrap()
+            .remove(0);
+        let sql = crate::sql::emit_sql(&plan).unwrap();
+        let backend = DuckDbBackend::open(":memory:").unwrap();
+        backend
+            .connection
+            .execute_batch("CREATE TABLE ROWS (ID INTEGER); INSERT INTO ROWS VALUES (1);")
+            .unwrap();
+        let result = backend.run(&sql).unwrap();
+        assert!(result.contains("x@example.com"), "{result}\n{sql}");
+    }
+
+    #[test]
+    fn matches_expression_returning_an_adt() {
+        let source = r#"
+type Contact = Email { address: String } | Phone { number: String }
+type Payment = Card { billing: Contact } | BankTransfer { reference: String }
+type Status = Pending | Complete
+type Row = { STATUS: Status }
+let rows = table<Row>("ROWS")
+rows |> select {
+    VALUE = match (match .STATUS {
+        Pending -> Card { billing = Email { address = "x@example.com" } },
+        Complete -> BankTransfer { reference = "wire-1" }
+    }) {
+        Card { billing } -> match billing {
+            Email { address } -> address,
+            Phone { number } -> number
+        },
+        BankTransfer { reference } -> reference
+    }
+}
+"#;
+        let plan = crate::lower::lower_file(&crate::parse_file(source).unwrap())
+            .unwrap()
+            .remove(0);
+        let sql = crate::sql::emit_sql(&plan).unwrap();
+        let backend = DuckDbBackend::open(":memory:").unwrap();
+        backend
+            .connection
+            .execute_batch("CREATE TABLE ROWS (STATUS_TAG VARCHAR); INSERT INTO ROWS VALUES ('Pending'), ('Complete');")
+            .unwrap();
+        let result = backend.run(&sql).unwrap();
+        assert!(result.contains("x@example.com"), "{result}\n{sql}");
+        assert!(result.contains("wire-1"), "{result}\n{sql}");
     }
 }

@@ -593,6 +593,15 @@ fn lower_scalar_expr(
     scope: &[ir::Field],
     variants: &HashMap<String, VariantInfo>,
 ) -> Result<ir::Expr, String> {
+    lower_scalar_expr_with_bindings(expr, scope, variants, &HashMap::new())
+}
+
+fn lower_scalar_expr_with_bindings(
+    expr: &ast::Expr,
+    scope: &[ir::Field],
+    variants: &HashMap<String, VariantInfo>,
+    bindings: &HashMap<String, ir::Expr>,
+) -> Result<ir::Expr, String> {
     match expr {
         ast::Expr::ColumnRef(name) => resolve_unqualified_column(name, scope),
         ast::Expr::QualifiedColumn { relation, name } => {
@@ -621,7 +630,9 @@ fn lower_scalar_expr(
         ast::Expr::Call { name, args } => {
             let mut lowered_args = Vec::new();
             for arg in args {
-                lowered_args.push(lower_scalar_expr(arg, scope, variants)?);
+                lowered_args.push(lower_scalar_expr_with_bindings(
+                    arg, scope, variants, bindings,
+                )?);
             }
             Ok(ir::Expr::Call {
                 function: name.clone(),
@@ -629,7 +640,7 @@ fn lower_scalar_expr(
             })
         }
         ast::Expr::Unary { op, expr } => {
-            let expr = lower_scalar_expr(expr, scope, variants)?;
+            let expr = lower_scalar_expr_with_bindings(expr, scope, variants, bindings)?;
             let op = match op {
                 ast::UnaryOp::Not => ir::UnaryOp::Not,
             };
@@ -642,6 +653,9 @@ fn lower_scalar_expr(
         ast::Expr::String(s) => Ok(ir::Expr::Literal(ir::Literal::String(s.clone()))),
         ast::Expr::Bool(v) => Ok(ir::Expr::Literal(ir::Literal::Bool(*v))),
         ast::Expr::Ident(variant) => {
+            if let Some(value) = bindings.get(variant) {
+                return Ok(value.clone());
+            }
             let info = variants
                 .get(variant)
                 .ok_or_else(|| format!("unknown enum variant `{variant}`"))?;
@@ -654,8 +668,8 @@ fn lower_scalar_expr(
             }))
         }
         ast::Expr::Binary { left, op, right } => {
-            let left = lower_scalar_expr(left, scope, variants)?;
-            let right = lower_scalar_expr(right, scope, variants)?;
+            let left = lower_scalar_expr_with_bindings(left, scope, variants, bindings)?;
+            let right = lower_scalar_expr_with_bindings(right, scope, variants, bindings)?;
             let op = match op {
                 ast::BinaryOp::Eq => ir::BinaryOp::Eq,
                 ast::BinaryOp::NotEq => ir::BinaryOp::NotEq,
@@ -693,7 +707,7 @@ fn lower_scalar_expr(
                     .iter()
                     .find(|field| field.name == *name)
                     .ok_or_else(|| format!("variant `{variant}` has no payload field `{name}`"))?;
-                let value = lower_scalar_expr(value, scope, variants)?;
+                let value = lower_scalar_expr_with_bindings(value, scope, variants, bindings)?;
                 let actual = infer_expr_type(&value, scope)?;
                 if actual != expected.ty {
                     return Err(format!(
@@ -720,37 +734,122 @@ fn lower_scalar_expr(
                 ty: info.enum_name.clone(),
                 variant: variant.clone(),
                 fields: lowered,
+                adt_variants: variants
+                    .iter()
+                    .filter_map(|(name, variant)| {
+                        (variant.enum_name == info.enum_name).then(|| ir::AdtVariant {
+                            name: name.clone(),
+                            fields: variant.fields.clone(),
+                        })
+                    })
+                    .collect(),
             })
         }
         ast::Expr::Match { subject, arms } => {
-            let subject = lower_adt_tag(subject, scope)?;
-            let ir::Type::Enum(enum_ty) = infer_expr_type(&subject, scope)? else {
-                return Err("match subject must have an enum type".to_string());
+            let subject_value =
+                lower_scalar_expr_with_bindings(subject, scope, variants, bindings)?;
+            let subject_ty = infer_expr_type(&subject_value, scope)?;
+            let known_variant = resolved_constructor_value(&subject_value).and_then(|value| {
+                if let ir::Expr::Construct { variant, .. } = value {
+                    Some(variant.clone())
+                } else {
+                    None
+                }
+            });
+            let (subject, enum_ty, logical_subject) = match &subject_ty {
+                ir::Type::Enum(enum_ty) => (subject_value.clone(), enum_ty.clone(), None),
+                ir::Type::Adt(enum_ty) => (
+                    ir::Expr::FieldAccess {
+                        expr: Box::new(subject_value.clone()),
+                        field: "tag".to_string(),
+                        ty: ir::Type::Enum(enum_ty.clone()),
+                    },
+                    enum_ty.clone(),
+                    Some(subject_value),
+                ),
+                _ => return Err("match subject must have an ADT type".to_string()),
             };
             let expected: std::collections::HashSet<&str> = variants
                 .iter()
                 .filter_map(|(variant, info)| {
-                    (info.enum_name == enum_ty).then_some(variant.as_str())
+                    (info.enum_name == enum_ty
+                        && known_variant
+                            .as_deref()
+                            .is_none_or(|known| known == variant))
+                    .then_some(variant.as_str())
                 })
                 .collect();
-            let mut seen = std::collections::HashSet::new();
+            let mut covered = std::collections::HashSet::new();
             let mut lowered_arms = Vec::new();
             let mut result_ty: Option<ir::Type> = None;
+            let mut wildcard_covers_rest = false;
             for arm in arms {
-                let Some(info) = variants
-                    .get(&arm.variant)
-                    .filter(|info| info.enum_name == enum_ty)
-                else {
-                    return Err(format!(
-                        "`{}` is not a variant of enum `{enum_ty}`",
-                        arm.variant
-                    ));
-                };
-                if !seen.insert(arm.variant.as_str()) {
-                    return Err(format!("duplicate match arm `{}`", arm.variant));
+                if wildcard_covers_rest {
+                    return Err("unreachable match arm after unguarded wildcard".to_string());
                 }
-                let mut bindings = HashMap::new();
-                for (payload_name, binding_name) in &arm.fields {
+                let (arm_variant, arm_fields, info) = match &arm.pattern {
+                    ast::MatchPattern::Variant { name, fields } => {
+                        let Some(info) =
+                            variants.get(name).filter(|info| info.enum_name == enum_ty)
+                        else {
+                            return Err(format!("`{name}` is not a variant of enum `{enum_ty}`"));
+                        };
+                        let mut pattern_fields = std::collections::HashSet::new();
+                        let mut bindings = std::collections::HashSet::new();
+                        for (field_name, binding_name) in fields {
+                            if !pattern_fields.insert(field_name) {
+                                return Err(format!(
+                                    "duplicate payload field `{field_name}` in match pattern"
+                                ));
+                            }
+                            if !bindings.insert(binding_name) {
+                                return Err(format!(
+                                    "duplicate binding `{binding_name}` in match pattern"
+                                ));
+                            }
+                            if !info.fields.iter().any(|field| field.name == *field_name) {
+                                return Err(format!(
+                                    "variant `{name}` has no payload field `{field_name}`"
+                                ));
+                            }
+                        }
+                        if known_variant.as_deref().is_some_and(|known| known != name) {
+                            continue;
+                        }
+                        (Some(name.clone()), fields.as_slice(), Some(info))
+                    }
+                    ast::MatchPattern::Wildcard => {
+                        if expected.iter().all(|variant| covered.contains(*variant)) {
+                            return Err("unreachable wildcard match arm".to_string());
+                        }
+                        (None, &[][..], None)
+                    }
+                };
+                if let Some(variant) = &arm_variant {
+                    if covered.contains(variant.as_str()) {
+                        return Err(format!("unreachable duplicate match arm `{variant}`"));
+                    }
+                    if arm.guard.is_none() {
+                        covered.insert(variant.clone());
+                    }
+                } else if arm.guard.is_none() {
+                    wildcard_covers_rest = true;
+                }
+                let mut arm_bindings = bindings.clone();
+                let mut bound_names = std::collections::HashSet::new();
+                let mut pattern_fields = std::collections::HashSet::new();
+                for (payload_name, binding_name) in arm_fields {
+                    if !pattern_fields.insert(payload_name) {
+                        return Err(format!(
+                            "duplicate payload field `{payload_name}` in match pattern"
+                        ));
+                    }
+                    if !bound_names.insert(binding_name) {
+                        return Err(format!(
+                            "duplicate binding `{binding_name}` in match pattern"
+                        ));
+                    }
+                    let info = info.expect("variant pattern has variant info");
                     let payload = info
                         .fields
                         .iter()
@@ -758,9 +857,28 @@ fn lower_scalar_expr(
                         .ok_or_else(|| {
                             format!(
                                 "variant `{}` has no payload field `{payload_name}`",
-                                arm.variant
+                                arm_variant.as_deref().unwrap_or("_")
                             )
                         })?;
+                    if let Some(logical_subject) = &logical_subject {
+                        let payload_struct = ir::Expr::FieldAccess {
+                            expr: Box::new(logical_subject.clone()),
+                            field: "payload".to_string(),
+                            ty: ir::Type::Adt(enum_ty.clone()),
+                        };
+                        let variant_payload = ir::Expr::FieldAccess {
+                            expr: Box::new(payload_struct),
+                            field: arm_variant.as_ref().unwrap().clone(),
+                            ty: ir::Type::Adt(enum_ty.clone()),
+                        };
+                        let value = ir::Expr::FieldAccess {
+                            expr: Box::new(variant_payload),
+                            field: payload_name.clone(),
+                            ty: payload.ty.clone(),
+                        };
+                        arm_bindings.insert(binding_name.clone(), value);
+                        continue;
+                    }
                     let tag_column = match &subject {
                         ir::Expr::Column { relation, name } => {
                             (relation.clone(), name.trim_end_matches("_TAG").to_string())
@@ -774,7 +892,7 @@ fn lower_scalar_expr(
                     let mut physical_name = format!(
                         "{}_{}_{}",
                         tag_column.1,
-                        upper_snake(&arm.variant),
+                        upper_snake(arm_variant.as_deref().unwrap()),
                         upper_snake(payload_name)
                     );
                     if matches!(payload.ty, ir::Type::Adt(_)) {
@@ -788,16 +906,28 @@ fn lower_scalar_expr(
                             "physical payload column `{physical_name}` is missing from the relation schema"
                         ));
                     }
-                    bindings.insert(
+                    arm_bindings.insert(
                         binding_name.clone(),
-                        ast::Expr::QualifiedColumn {
+                        ir::Expr::Column {
                             relation: tag_column.0.clone(),
                             name: physical_name,
                         },
                     );
                 }
-                let arm_expr = substitute_match_bindings(&arm.value, &bindings);
-                let value = lower_scalar_expr(&arm_expr, scope, variants)?;
+                let value =
+                    lower_scalar_expr_with_bindings(&arm.value, scope, variants, &arm_bindings)?;
+                let guard = arm
+                    .guard
+                    .as_ref()
+                    .map(|guard| {
+                        let guard =
+                            lower_scalar_expr_with_bindings(guard, scope, variants, &arm_bindings)?;
+                        if infer_expr_type(&guard, scope)? != ir::Type::Bool {
+                            return Err("match guard must have type Bool".to_string());
+                        }
+                        Ok(guard)
+                    })
+                    .transpose()?;
                 let ty = infer_expr_type(&value, scope)?;
                 if let Some(expected_ty) = &result_ty {
                     if expected_ty != &ty {
@@ -811,21 +941,45 @@ fn lower_scalar_expr(
                     result_ty = Some(ty);
                 }
                 lowered_arms.push(ir::CaseArm {
-                    variant: arm.variant.clone(),
-                    fields: arm.fields.clone(),
+                    variant: arm_variant,
+                    fields: arm_fields.to_vec(),
+                    guard,
                     value,
                 });
             }
-            let missing = expected.difference(&seen).copied().collect::<Vec<_>>();
+            let expected_names = expected
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>();
+            let missing = if wildcard_covers_rest {
+                Vec::new()
+            } else {
+                expected_names
+                    .difference(&covered.iter().map(String::as_str).collect())
+                    .copied()
+                    .collect::<Vec<_>>()
+            };
             if !missing.is_empty() {
                 return Err(format!(
                     "non-exhaustive match on `{enum_ty}`; missing: {}",
                     missing.join(", ")
                 ));
             }
+            let invalid = match (&subject_ty, &subject) {
+                (ir::Type::Enum(_), ir::Expr::Column { relation, name }) => {
+                    let prefix = name.strip_suffix("_TAG").ok_or_else(|| {
+                        "matched enum column must use the portable `_TAG` mapping".to_string()
+                    })?;
+                    Some(Box::new(adt_invariant_violation(
+                        &enum_ty, prefix, relation, scope, variants,
+                    )?))
+                }
+                _ => None,
+            };
             Ok(ir::Expr::Case {
                 subject: Box::new(subject),
                 arms: lowered_arms,
+                invalid,
             })
         }
         other => Err(format!(
@@ -834,91 +988,164 @@ fn lower_scalar_expr(
     }
 }
 
-fn lower_adt_tag(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, String> {
-    let name = match expr {
-        ast::Expr::ColumnRef(name) => name.clone(),
-        ast::Expr::QualifiedColumn { relation, name } => {
-            if scope
-                .iter()
-                .any(|field| field.relation == *relation && field.name == *name)
-            {
-                return Ok(ir::Expr::Column {
-                    relation: relation.clone(),
-                    name: name.clone(),
-                });
-            }
-            let tag = format!("{name}_TAG");
-            return scope
-                .iter()
-                .find(|field| field.relation == *relation && field.name == tag)
-                .map(|field| ir::Expr::Column {
-                    relation: relation.clone(),
-                    name: field.name.clone(),
-                })
-                .ok_or_else(|| format!("unknown ADT column `{relation}.{name}`"));
-        }
-        _ => return Err("match subject must be an enum or ADT column".to_string()),
-    };
-    if let Some(field) = scope.iter().find(|field| field.name == name) {
-        return Ok(ir::Expr::Column {
-            relation: field.relation.clone(),
-            name: field.name.clone(),
-        });
-    }
-    let tag = format!("{name}_TAG");
-    scope
+fn adt_invariant_violation(
+    enum_name: &str,
+    prefix: &str,
+    relation: &str,
+    scope: &[ir::Field],
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<ir::Expr, String> {
+    let tag_name = format!("{prefix}_TAG");
+    let tag = scope
         .iter()
-        .find(|field| field.name == tag)
+        .find(|field| field.relation == relation && field.name.eq_ignore_ascii_case(&tag_name))
         .map(|field| ir::Expr::Column {
-            relation: field.relation.clone(),
+            relation: relation.to_string(),
             name: field.name.clone(),
         })
-        .ok_or_else(|| format!("unknown ADT column `.{name}`"))
+        .ok_or_else(|| format!("missing ADT discriminator column `{tag_name}`"))?;
+
+    let adt_variants = variants
+        .iter()
+        .filter(|(_, info)| info.enum_name == enum_name)
+        .collect::<Vec<_>>();
+    if adt_variants.is_empty() {
+        return Err(format!("ADT `{enum_name}` has no declared variants"));
+    }
+    let known_tags = adt_variants
+        .iter()
+        .map(|(name, _)| ir::Expr::Binary {
+            op: ir::BinaryOp::Eq,
+            left: Box::new(tag.clone()),
+            right: Box::new(ir::Expr::Literal(ir::Literal::Enum {
+                ty: enum_name.to_string(),
+                variant: (*name).clone(),
+            })),
+        })
+        .collect::<Vec<_>>();
+    let unknown_tag = ir::Expr::Binary {
+        op: ir::BinaryOp::Or,
+        left: Box::new(ir::Expr::IsNull {
+            expr: Box::new(tag.clone()),
+            negated: false,
+        }),
+        right: Box::new(ir::Expr::Unary {
+            op: ir::UnaryOp::Not,
+            expr: Box::new(combine_bool(known_tags, ir::BinaryOp::Or)),
+        }),
+    };
+
+    let mut invalid_cases = vec![unknown_tag];
+    for (variant_name, info) in &adt_variants {
+        let active_tag = ir::Expr::Binary {
+            op: ir::BinaryOp::Eq,
+            left: Box::new(tag.clone()),
+            right: Box::new(ir::Expr::Literal(ir::Literal::Enum {
+                ty: enum_name.to_string(),
+                variant: (*variant_name).clone(),
+            })),
+        };
+        let mut payload_invalid = Vec::new();
+        for payload in &info.fields {
+            let payload_prefix = format!(
+                "{}_{}_{}",
+                prefix,
+                upper_snake(variant_name),
+                upper_snake(&payload.name)
+            );
+            if let ir::Type::Adt(nested_name) = &payload.ty {
+                payload_invalid.push(adt_invariant_violation(
+                    nested_name,
+                    &payload_prefix,
+                    relation,
+                    scope,
+                    variants,
+                )?);
+            } else {
+                let column = scope
+                    .iter()
+                    .find(|field| {
+                        field.relation == relation
+                            && field.name.eq_ignore_ascii_case(&payload_prefix)
+                    })
+                    .ok_or_else(|| format!("missing payload column `{payload_prefix}`"))?;
+                payload_invalid.push(ir::Expr::IsNull {
+                    expr: Box::new(ir::Expr::Column {
+                        relation: relation.to_string(),
+                        name: column.name.clone(),
+                    }),
+                    negated: false,
+                });
+            }
+        }
+        for (other_name, _) in &adt_variants {
+            if other_name == variant_name {
+                continue;
+            }
+            let other_prefix = format!("{}_{}_", prefix, upper_snake(other_name));
+            payload_invalid.extend(
+                scope
+                    .iter()
+                    .filter(|field| {
+                        field.relation == relation
+                            && field.name.to_ascii_uppercase().starts_with(&other_prefix)
+                    })
+                    .map(|field| ir::Expr::IsNull {
+                        expr: Box::new(ir::Expr::Column {
+                            relation: relation.to_string(),
+                            name: field.name.clone(),
+                        }),
+                        negated: true,
+                    }),
+            );
+        }
+        if !payload_invalid.is_empty() {
+            invalid_cases.push(ir::Expr::Binary {
+                op: ir::BinaryOp::And,
+                left: Box::new(active_tag),
+                right: Box::new(combine_bool(payload_invalid, ir::BinaryOp::Or)),
+            });
+        }
+    }
+    Ok(combine_bool(invalid_cases, ir::BinaryOp::Or))
 }
 
-/// Replace payload-pattern binders with their physical column references before
-/// ordinary expression lowering. This keeps match binders lexical: a binding
-/// shadows a same-named enum variant only within its arm.
-fn substitute_match_bindings(expr: &ast::Expr, bindings: &HashMap<String, ast::Expr>) -> ast::Expr {
+fn combine_bool(mut expressions: Vec<ir::Expr>, op: ir::BinaryOp) -> ir::Expr {
+    let Some(first) = expressions.pop() else {
+        return ir::Expr::Literal(ir::Literal::Bool(false));
+    };
+    expressions
+        .into_iter()
+        .rev()
+        .fold(first, |right, left| ir::Expr::Binary {
+            op: op.clone(),
+            left: Box::new(left),
+            right: Box::new(right),
+        })
+}
+
+/// Resolve statically known ADT values through nested constructor field access.
+fn resolved_constructor_value(expr: &ir::Expr) -> Option<&ir::Expr> {
     match expr {
-        ast::Expr::Ident(name) if bindings.contains_key(name) => {
-            bindings.get(name).expect("checked above").clone()
+        ir::Expr::Construct { .. } => Some(expr),
+        ir::Expr::FieldAccess {
+            expr: parent,
+            field,
+            ..
+        } => {
+            let constructor = resolved_constructor_value(parent)?;
+            let ir::Expr::Construct { fields, .. } = constructor else {
+                return None;
+            };
+            if field == "tag" || field == "payload" {
+                return Some(constructor);
+            }
+            fields
+                .iter()
+                .find(|(name, _)| name == field)
+                .and_then(|(_, value)| resolved_constructor_value(value))
         }
-        ast::Expr::Call { name, args } => ast::Expr::Call {
-            name: name.clone(),
-            args: args
-                .iter()
-                .map(|arg| substitute_match_bindings(arg, bindings))
-                .collect(),
-        },
-        ast::Expr::Unary { op, expr } => ast::Expr::Unary {
-            op: op.clone(),
-            expr: Box::new(substitute_match_bindings(expr, bindings)),
-        },
-        ast::Expr::Binary { left, op, right } => ast::Expr::Binary {
-            left: Box::new(substitute_match_bindings(left, bindings)),
-            op: op.clone(),
-            right: Box::new(substitute_match_bindings(right, bindings)),
-        },
-        ast::Expr::Constructor { variant, fields } => ast::Expr::Constructor {
-            variant: variant.clone(),
-            fields: fields
-                .iter()
-                .map(|(name, value)| (name.clone(), substitute_match_bindings(value, bindings)))
-                .collect(),
-        },
-        ast::Expr::Match { subject, arms } => ast::Expr::Match {
-            subject: Box::new(substitute_match_bindings(subject, bindings)),
-            arms: arms
-                .iter()
-                .map(|arm| ast::MatchArm {
-                    variant: arm.variant.clone(),
-                    fields: arm.fields.clone(),
-                    value: substitute_match_bindings(&arm.value, bindings),
-                })
-                .collect(),
-        },
-        other => other.clone(),
+        _ => None,
     }
 }
 
@@ -1055,6 +1282,8 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             .map(|arm| infer_expr_type(&arm.value, scope))
             .unwrap_or_else(|| Err("match requires at least one arm".to_string())),
         ir::Expr::Construct { ty, .. } => Ok(ir::Type::Adt(ty.clone())),
+        ir::Expr::IsNull { .. } => Ok(ir::Type::Bool),
+        ir::Expr::FieldAccess { ty, .. } => Ok(ty.clone()),
     }
 }
 
@@ -1206,8 +1435,8 @@ tasks
         let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
         let sql = crate::sql::emit_sql(&plans[0]).expect("sql");
         assert!(sql.contains(
-            "CASE t0.STATUS_TAG WHEN 'Pending' THEN 'open' WHEN 'Completed' THEN 'done' END AS LABEL"
-        ));
+            "CASE t0.STATUS_TAG WHEN 'Pending' THEN 'open' WHEN 'Completed' THEN 'done' END) END AS LABEL"
+        ), "{sql}");
     }
 
     #[test]
@@ -1265,5 +1494,68 @@ rows |> select {
         let sql = crate::sql::emit_sql(&plans[0]).expect("SQL emission");
         assert!(sql.contains("RESULT_SUCCESS_AMOUNT + 1"));
         assert!(sql.contains("RESULT_FAILURE_CODE + 0"));
+    }
+
+    #[test]
+    fn supports_match_guards_and_wildcards() {
+        let input = r#"
+type Outcome = Success { amount: Int } | Failure { code: Int }
+type Row = { RESULT: Outcome }
+let rows = table<Row>("ROWS")
+rows |> select {
+    VALUE = match .RESULT {
+        Success { amount } if amount > 0 -> amount,
+        _ -> 0
+    }
+}
+"#;
+        let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
+        let sql = crate::sql::emit_sql(&plans[0]).expect("SQL emission");
+        assert!(
+            sql.contains("WHEN (t0.RESULT_TAG = 'Success') AND ((t0.RESULT_SUCCESS_AMOUNT > 0))"),
+            "{sql}"
+        );
+        assert!(sql.contains("WHEN TRUE THEN 0"));
+    }
+
+    #[test]
+    fn guarded_variant_does_not_count_as_exhaustive() {
+        let input = r#"
+type Outcome = Success { amount: Int } | Failure { code: Int }
+type Row = { RESULT: Outcome }
+let rows = table<Row>("ROWS")
+rows |> select {
+    VALUE = match .RESULT {
+        Success { amount } if amount > 0 -> amount,
+        Failure { code } -> code
+    }
+}
+"#;
+        let error = lower_file(&parse_file(input).expect("parse")).expect_err("must be partial");
+        assert!(error.contains("non-exhaustive match"));
+    }
+
+    #[test]
+    fn matches_constructor_expressions_and_nested_values() {
+        let input = r#"
+type Contact = Email { address: String } | Phone { number: String }
+type Payment = Card { billing: Contact } | BankTransfer { reference: String }
+type Invoice = { ID: Int }
+let invoices = table<Invoice>("INVOICES")
+invoices |> select {
+    VALUE = match Card { billing = Email { address = "x@example.com" } } {
+        Card { billing } -> match billing {
+            Email { address } -> address,
+            Phone { number } -> number
+        },
+        BankTransfer { reference } -> reference
+    }
+}
+"#;
+        let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
+        let sql = crate::sql::emit_sql(&plans[0]).expect("SQL emission");
+        assert!(sql.contains("'Card'"));
+        assert!(sql.contains("'Email'"));
+        assert!(sql.contains("payload"));
     }
 }

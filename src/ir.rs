@@ -91,13 +91,22 @@ pub enum PhysicalRepresentation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     /// A column reference qualified by relation alias/name.
-    Column { relation: String, name: String },
+    Column {
+        relation: String,
+        name: String,
+    },
     /// A literal value.
     Literal(Literal),
     /// A function call, such as `avg(...)`.
-    Call { function: String, args: Vec<Expr> },
+    Call {
+        function: String,
+        args: Vec<Expr>,
+    },
     /// A unary operation, such as `not`.
-    Unary { op: UnaryOp, expr: Box<Expr> },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
     /// A binary operation, such as equality in a join condition.
     Binary {
         op: BinaryOp,
@@ -108,18 +117,30 @@ pub enum Expr {
     Case {
         subject: Box<Expr>,
         arms: Vec<CaseArm>,
+        invalid: Option<Box<Expr>>,
     },
     Construct {
         ty: String,
         variant: String,
         fields: Vec<(String, Expr)>,
+        adt_variants: Vec<AdtVariant>,
+    },
+    IsNull {
+        expr: Box<Expr>,
+        negated: bool,
+    },
+    FieldAccess {
+        expr: Box<Expr>,
+        field: String,
+        ty: Type,
     },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseArm {
-    pub variant: String,
+    pub variant: Option<String>,
     pub fields: Vec<(String, String)>,
+    pub guard: Option<Expr>,
     pub value: Expr,
 }
 

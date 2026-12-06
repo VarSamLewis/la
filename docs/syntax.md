@@ -10,15 +10,21 @@ Compile a simple `.la` file with declared schemas into DuckDB-executable SQL.
 
 La declares schemas. DuckDB can be used to validate/test the compiled query against real data.
 
-## Approved ADT syntax (planned)
+## ADT syntax
 
 Enum-only ADTs, payload constructors (including nested constructors), and
 payload patterns are implemented for flattened table schemas. Match binders
 can be used inside expressions, including nested matches. See
 [`examples/payload_adt.la`](../examples/payload_adt.la) for a runnable query.
 
-See [`examples/payload_adt.la`](../examples/payload_adt.la) for a complete
-planned query example.
+`match` also supports guarded and wildcard arms:
+
+```la
+match payment {
+    Card { last4 } if last4 == "1234" -> "known card",
+    _ -> "other payment"
+}
+```
 
 ```la
 type Payment =
@@ -38,8 +44,9 @@ Rules:
 - Variants may have zero payload fields (an enum case) or one named record
   payload.
 - Constructor fields use `=`; pattern fields bind names without `=`.
-- A `match` must cover every variant exactly once unless a future wildcard
-  pattern is introduced.
+- An unguarded variant arm counts toward exhaustiveness. Guards do not; use an
+  unguarded `_` arm to cover remaining variants.
+- An unguarded `_` arm must be last. Duplicate or unreachable arms are errors.
 - Nested ADTs are allowed in payload fields and row schemas after their
   flattened schema mapping is implemented.
 
@@ -109,12 +116,12 @@ GROUP BY c.CUSTOMER_ID;
 
 ## Notes
 
-- **Enum-only ADTs.** Enum variants are scalar values. An enum field may be
-  compared with a variant constructor: `filter(.STATUS == Completed)`. v0
-  lowers the constructor to a string value in DuckDB. Payload variants are not
-  implemented yet.
-- **Enum matches.** `match` accepts every variant of an enum exactly once and
-  all branches must have the same type. It lowers to SQL `CASE`.
+- **ADT constructors.** Constructors validate payload field names and types.
+  `match` supports ADT columns and constructed/computed ADT expressions,
+  including nested payload bindings.
+- **ADT matches.** Guards must be Boolean and arm result types must agree.
+  DuckDB lowers matches to `CASE` and raises an execution error for invalid
+  tags, missing active payloads, or populated inactive payloads.
 - DuckDB uses native table `STRUCT` columns when the catalog already provides a
   compatible schema. `--native-adts` requires that layout instead of falling
   back to flattened columns. DuckDB `ENUM` tag members are accepted as well as
@@ -127,4 +134,5 @@ GROUP BY c.CUSTOMER_ID;
 - **Ambiguity is explicit**. After joins, an unqualified column reference like `.CUSTOMER_ID` is rejected if both inputs provide that column; qualify it (for example, `c.CUSTOMER_ID`).
 - **Comments**. Line comments begin with `//` and may appear wherever whitespace is allowed.
 - **SQL emission is intentionally simple**. Some composed queries emit nested subqueries; correctness is prioritized over SQL prettiness for now.
-- **Still deferred**. Payload ADTs, pattern matching, row polymorphism, modules/imports, general user-defined functions, and non-DuckDB backends.
+- **Still deferred**. Row polymorphism, modules/imports, general user-defined
+  functions, and non-DuckDB backends.

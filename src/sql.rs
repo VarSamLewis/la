@@ -517,31 +517,92 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
             };
             Ok(format!("({left} {op} {right})"))
         }
-        ir::Expr::Case { subject, arms } => {
+        ir::Expr::Case {
+            subject,
+            arms,
+            invalid,
+        } => {
             let subject = render_expr(subject)?;
-            let mut sql = format!("CASE {subject}");
+            let simple = arms
+                .iter()
+                .all(|arm| arm.variant.is_some() && arm.guard.is_none());
+            let mut sql = if simple {
+                format!("CASE {subject}")
+            } else {
+                "CASE".to_string()
+            };
             for arm in arms {
+                let condition = if simple {
+                    format!("'{}'", arm.variant.as_deref().unwrap().replace('\'', "''"))
+                } else {
+                    let variant_condition = arm
+                        .variant
+                        .as_ref()
+                        .map(|variant| format!("{subject} = '{}'", variant.replace('\'', "''")));
+                    let guard = arm.guard.as_ref().map(render_expr).transpose()?;
+                    match (variant_condition, guard) {
+                        (Some(variant), Some(guard)) => format!("({variant}) AND ({guard})"),
+                        (Some(variant), None) => variant,
+                        (None, Some(guard)) => guard,
+                        (None, None) => "TRUE".to_string(),
+                    }
+                };
                 sql.push_str(&format!(
-                    " WHEN '{}' THEN {}",
-                    arm.variant.replace('\'', "''"),
+                    " WHEN {condition} THEN {}",
                     render_expr(&arm.value)?
                 ));
             }
-            sql.push_str(" END");
-            Ok(sql)
+            if simple {
+                sql.push_str(" END");
+            } else {
+                sql.push_str(" ELSE NULL END");
+            }
+            if let Some(invalid) = invalid {
+                Ok(format!(
+                    "CASE WHEN {} THEN error('invalid ADT value') ELSE ({sql}) END",
+                    render_expr(invalid)?
+                ))
+            } else {
+                Ok(sql)
+            }
         }
         ir::Expr::Construct {
-            variant, fields, ..
+            variant,
+            fields,
+            adt_variants,
+            ..
         } => {
             let fields = fields
                 .iter()
                 .map(|(name, value)| Ok(format!("{} := {}", name, render_expr(value)?)))
                 .collect::<Result<Vec<_>, String>>()?;
+            let payload_variants = adt_variants
+                .iter()
+                .map(|adt_variant| {
+                    if adt_variant.name == *variant {
+                        Ok(format!(
+                            "{} := struct_pack({})",
+                            adt_variant.name,
+                            fields.join(", ")
+                        ))
+                    } else {
+                        Ok(format!("{} := NULL", adt_variant.name))
+                    }
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             Ok(format!(
                 "struct_pack(tag := '{}', payload := struct_pack({}))",
                 variant.replace('\'', "''"),
-                fields.join(", ")
+                payload_variants.join(", ")
             ))
+        }
+        ir::Expr::IsNull { expr, negated } => Ok(format!(
+            "{} IS {}NULL",
+            render_expr(expr)?,
+            if *negated { "NOT " } else { "" }
+        )),
+        ir::Expr::FieldAccess { expr, field, .. } => {
+            Ok(format!("({}).{}", render_expr(expr)?, field))
         }
     }
 }

@@ -201,9 +201,18 @@ pub enum Expr {
 /// One `Variant -> expression` branch in a match expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchArm {
-    pub variant: String,
-    pub fields: Vec<(String, String)>,
+    pub pattern: MatchPattern,
+    pub guard: Option<Box<Expr>>,
     pub value: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MatchPattern {
+    Variant {
+        name: String,
+        fields: Vec<(String, String)>,
+    },
+    Wildcard,
 }
 
 /// Supported unary operators.

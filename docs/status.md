@@ -25,7 +25,7 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 | `let` | Immutable bindings | **Supported** for relation bindings |
 | `fn` | Functions and recursion | Planned |
 | `type` | Algebraic data types | **Partially supported**: records, enum-only ADTs, flattened payload ADTs, and scalar/nested constructors |
-| `match` | Pattern matching and branching | **Partially supported**: exhaustive matches, nested payload patterns, and expression-level bindings |
+| `match` | Pattern matching and branching | **Partially supported**: exhaustive and wildcard matches, guards, nested payloads, constructed/computed subjects, and DuckDB runtime ADT validation |
 | `if` | Conditional expressions | Planned |
 | `do` | Effect sequencing | Planned |
 | `|>` | Function application | **Supported** for relational pipeline steps |

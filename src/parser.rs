@@ -16,8 +16,8 @@ use winnow::prelude::*;
 use winnow::token::{literal, one_of, take_while};
 
 use crate::ast::{
-    AggregateField, BinaryOp, Expr, Field, File, Item, LetBinding, MatchArm, PipelineStep,
-    TypeDecl, TypeDeclBody, TypeRef, VariantDecl,
+    AggregateField, BinaryOp, Expr, Field, File, Item, LetBinding, MatchArm, MatchPattern,
+    PipelineStep, TypeDecl, TypeDeclBody, TypeRef, VariantDecl,
 };
 
 /// Parse a complete La source file into an AST.
@@ -527,25 +527,38 @@ fn match_expr(input: &mut &str) -> ModalResult<Expr> {
 }
 
 fn match_arm(input: &mut &str) -> ModalResult<MatchArm> {
-    let variant = ident.parse_next(input)?;
-    let _ = ws.parse_next(input)?;
-    let fields = if input.starts_with('{') {
-        delimited(
-            ('{', ws),
-            separated(0.., match_pattern_field, (ws, ',', ws)),
-            (ws, opt(','), ws, '}'),
-        )
-        .parse_next(input)?
+    let name = ident.parse_next(input)?;
+    let pattern = if name == "_" {
+        MatchPattern::Wildcard
     } else {
-        Vec::new()
+        let _ = ws.parse_next(input)?;
+        let fields = if input.starts_with('{') {
+            delimited(
+                ('{', ws),
+                separated(0.., match_pattern_field, (ws, ',', ws)),
+                (ws, opt(','), ws, '}'),
+            )
+            .parse_next(input)?
+        } else {
+            Vec::new()
+        };
+        MatchPattern::Variant { name, fields }
+    };
+    let _ = ws.parse_next(input)?;
+    let guard = if keyword_boundary_peek(input, "if") {
+        let _ = keyword_boundary(input, "if")?;
+        let _ = ws1.parse_next(input)?;
+        Some(Box::new(expr.parse_next(input)?))
+    } else {
+        None
     };
     let _ = ws.parse_next(input)?;
     let _ = "->".parse_next(input)?;
     let _ = ws.parse_next(input)?;
     let value = expr.parse_next(input)?;
     Ok(MatchArm {
-        variant,
-        fields,
+        pattern,
+        guard,
         value,
     })
 }

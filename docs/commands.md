@@ -55,19 +55,20 @@ For a single command from outside the shell:
 nix develop -c target/debug/la run examples/v0.la examples/v0.duckdb
 ```
 
-Run the payload-ADT example against the flattened sample schema with:
+The bundled `examples/v0.duckdb` contains both the portable flattened and
+native-`STRUCT` invoice tables. Run either representation against that same
+database file:
 
 ```bash
-nix develop -c python3 examples/setup_duckdb.py target/payload_adt.duckdb
-nix develop -c cargo run -- run examples/payload_adt.la target/payload_adt.duckdb
+nix develop -c cargo run -- run examples/payload_adt.la examples/v0.duckdb
+nix develop -c cargo run -- run examples/payload_adt_native.la examples/v0.duckdb
 ```
 
-To opt in to the native `STRUCT` layout, initialize the same sample database
-and run the native-schema counterpart explicitly:
+To require the native layout (and fail instead of falling back if it is
+unavailable), pass `--native-adts`:
 
 ```bash
-nix develop -c python3 examples/setup_duckdb.py target/payload_adt.duckdb
-nix develop -c cargo run -- run --native-adts examples/payload_adt_native.la target/payload_adt.duckdb
+nix develop -c cargo run -- run --native-adts examples/payload_adt_native.la examples/v0.duckdb
 ```
 
 When the catalog contains a compatible native `STRUCT`, DuckDB uses it

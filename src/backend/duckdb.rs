@@ -344,6 +344,13 @@ fn rewrite_expr(expr: &mut ir::Expr, rewrites: &[ColumnRewrite]) {
                 rewrite_expr(invalid, rewrites);
             }
         }
+        ir::Expr::IfCase { arms, else_expr } => {
+            for (condition, value) in arms {
+                rewrite_expr(condition, rewrites);
+                rewrite_expr(value, rewrites);
+            }
+            rewrite_expr(else_expr, rewrites);
+        }
         ir::Expr::Construct { fields, .. } => {
             for (_, value) in fields {
                 rewrite_expr(value, rewrites);

@@ -1,4 +1,4 @@
--- v0 example: average sale amount per customer.
+-- Average sale value per customer, including customers with no sales.
 type Customer = {
     CUSTOMER_ID: Int,
     NAME: String
@@ -14,10 +14,12 @@ type Sale = {
 let customers = table<Customer>("CUSTOMER")
 let sales = table<Sale>("SALES")
 
--- Keep customers with no sales via a left join.
+-- The left join keeps customers without matching sales; avg is NULL for them.
 customers
     |> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
     |> group_by(c.CUSTOMER_ID)
     |> aggregate {
-        AVG_AMOUNT = avg(.AMOUNT)
+        SALE_COUNT = count(.SALE_ID),
+        AVG_AMOUNT = avg(.AMOUNT),
+        TOTAL_AMOUNT = sum(.AMOUNT)
     }

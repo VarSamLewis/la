@@ -27,8 +27,107 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     let mut plans = Vec::new();
     let mut alias_counter = 0usize;
 
+    let mut functions: HashMap<String, ast::FunctionDecl> = HashMap::new();
+    // Signatures are collected before lowering queries so declarations can be
+    // called regardless of their position in the file.
+    for item in &file.items {
+        if let ast::Item::Function(function) = item {
+            if functions
+                .insert(function.name.clone(), function.clone())
+                .is_some()
+            {
+                return Err(format!("duplicate function `{}`", function.name));
+            }
+            let mut names = std::collections::HashSet::new();
+            for param in &function.params {
+                if !names.insert(&param.name) {
+                    return Err(format!(
+                        "duplicate parameter `{}` in function `{}`",
+                        param.name, function.name
+                    ));
+                }
+                if ir::Type::from_name(&param.ty.name).is_none()
+                    && !is_table_type(&param.ty.name)
+                    && !is_function_type(&param.ty.name)
+                    && !is_row_type(&param.ty.name)
+                {
+                    return Err(format!(
+                        "unsupported scalar parameter type `{}` in function `{}`",
+                        param.ty.name, function.name
+                    ));
+                }
+            }
+            if let Some(ret) = &function.return_type {
+                if ir::Type::from_name(&ret.name).is_none() && !is_table_type(&ret.name) {
+                    return Err(format!(
+                        "unsupported scalar return type `{}` in function `{}`",
+                        ret.name, function.name
+                    ));
+                }
+            }
+        }
+    }
+    for function in functions.values() {
+        if function.params.iter().any(|p| is_function_type(&p.ty.name)) {
+            continue;
+        }
+        if is_relational_function(function) {
+            if function.params.len() != 1 {
+                return Err(format!(
+                    "relational function `{}` must take exactly one table parameter",
+                    function.name
+                ));
+            }
+            let is_named_table = is_table_type(&function.params[0].ty.name);
+            if is_named_table
+                && !function
+                    .return_type
+                    .as_ref()
+                    .is_some_and(|ret| is_table_type(&ret.name))
+            {
+                return Err(format!(
+                    "relational function `{}` must declare a Table<T> return type",
+                    function.name
+                ));
+            }
+            let ast::Expr::Pipeline { head, .. } = &function.body else {
+                return Err(format!(
+                    "relational function `{}` body must be a pipeline",
+                    function.name
+                ));
+            };
+            if !matches!(head.as_ref(), ast::Expr::Ident(param) if param == &function.params[0].name)
+            {
+                return Err(format!(
+                    "relational function `{}` must start its pipeline with parameter `{}`",
+                    function.name, function.params[0].name
+                ));
+            }
+            continue;
+        }
+        if function.params.iter().any(|p| is_row_type(&p.ty.name)) {
+            return Err(format!(
+                "untyped parameter in `{}` is only supported for relational row-polymorphic functions",
+                function.name
+            ));
+        }
+        let ty = infer_function_type(function, &functions, &mut Vec::new())?;
+        if let Some(expected) = &function.return_type {
+            let expected = ir::Type::from_name(&expected.name).unwrap();
+            if ty != expected {
+                return Err(format!(
+                    "function `{}` declares return type {}, but its body returns {}",
+                    function.name,
+                    expected.as_str(),
+                    ty.as_str()
+                ));
+            }
+        }
+    }
+
     for item in &file.items {
         match item {
+            ast::Item::Function(_) => {}
             ast::Item::TypeDecl(decl) => match &decl.body {
                 ast::TypeDeclBody::Record(_) => {
                     let schema = lower_type_decl(decl, &enums, &variants)?;
@@ -81,17 +180,13 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
                 }
             },
             ast::Item::Let(binding) => {
-                let rel = lower_expr(
-                    &binding.value,
-                    &types,
-                    &bindings,
-                    &variants,
-                    &mut alias_counter,
-                )?;
+                let value = expand_functions(&binding.value, &functions, &mut Vec::new())?;
+                let rel = lower_expr(&value, &types, &bindings, &variants, &mut alias_counter)?;
                 bindings.insert(binding.name.clone(), rel);
             }
             ast::Item::Expr(expr) => {
-                let rel = lower_expr(expr, &types, &bindings, &variants, &mut alias_counter)?;
+                let expanded = expand_functions(expr, &functions, &mut Vec::new())?;
+                let rel = lower_expr(&expanded, &types, &bindings, &variants, &mut alias_counter)?;
                 plans.push(rel);
             }
         }
@@ -102,6 +197,398 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     }
 
     Ok(plans)
+}
+
+fn is_table_type(name: &str) -> bool {
+    name.starts_with("Table<") && name.ends_with('>')
+}
+
+fn is_function_type(name: &str) -> bool {
+    name == "Function"
+}
+
+fn is_row_type(name: &str) -> bool {
+    name == "_"
+}
+
+fn is_relational_function(function: &ast::FunctionDecl) -> bool {
+    function.params.len() == 1
+        && (is_table_type(&function.params[0].ty.name)
+            || (is_row_type(&function.params[0].ty.name)
+                && matches!(function.body, ast::Expr::Pipeline { .. })))
+}
+
+fn infer_function_type(
+    function: &ast::FunctionDecl,
+    functions: &HashMap<String, ast::FunctionDecl>,
+    stack: &mut Vec<String>,
+) -> Result<ir::Type, String> {
+    if stack.contains(&function.name) {
+        return Err(format!(
+            "recursive function `{}` is not supported",
+            function.name
+        ));
+    }
+    stack.push(function.name.clone());
+    let params = function
+        .params
+        .iter()
+        .map(|p| {
+            (
+                p.name.as_str(),
+                ir::Type::from_name(&p.ty.name).expect("validated parameter type"),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    let result = infer_function_expr(&function.body, &params, functions, stack);
+    stack.pop();
+    result
+}
+
+fn infer_function_expr(
+    expr: &ast::Expr,
+    params: &HashMap<&str, ir::Type>,
+    functions: &HashMap<String, ast::FunctionDecl>,
+    stack: &mut Vec<String>,
+) -> Result<ir::Type, String> {
+    use ast::Expr as E;
+    match expr {
+        E::Ident(name) => params
+            .get(name.as_str())
+            .cloned()
+            .ok_or_else(|| format!("unknown scalar parameter `{name}` in function body")),
+        E::Int(_) => Ok(ir::Type::Int),
+        E::String(_) => Ok(ir::Type::String),
+        E::Bool(_) => Ok(ir::Type::Bool),
+        E::Binary { left, op, right } => {
+            let l = infer_function_expr(left, params, functions, stack)?;
+            let r = infer_function_expr(right, params, functions, stack)?;
+            match op {
+                ast::BinaryOp::And | ast::BinaryOp::Or
+                    if l == ir::Type::Bool && r == ir::Type::Bool =>
+                {
+                    Ok(ir::Type::Bool)
+                }
+                ast::BinaryOp::Eq
+                | ast::BinaryOp::NotEq
+                | ast::BinaryOp::Lt
+                | ast::BinaryOp::Lte
+                | ast::BinaryOp::Gt
+                | ast::BinaryOp::Gte
+                    if l == r
+                        || (matches!(l, ir::Type::Int | ir::Type::Decimal)
+                            && matches!(r, ir::Type::Int | ir::Type::Decimal)) =>
+                {
+                    Ok(ir::Type::Bool)
+                }
+                ast::BinaryOp::Add
+                | ast::BinaryOp::Sub
+                | ast::BinaryOp::Mul
+                | ast::BinaryOp::Div
+                    if matches!(l, ir::Type::Int | ir::Type::Decimal)
+                        && matches!(r, ir::Type::Int | ir::Type::Decimal) =>
+                {
+                    Ok(if l == ir::Type::Decimal || r == ir::Type::Decimal {
+                        ir::Type::Decimal
+                    } else {
+                        ir::Type::Int
+                    })
+                }
+                _ => Err(format!(
+                    "invalid operand types {} and {} in function body",
+                    l.as_str(),
+                    r.as_str()
+                )),
+            }
+        }
+        E::Unary {
+            op: ast::UnaryOp::Not,
+            expr,
+        } => {
+            if infer_function_expr(expr, params, functions, stack)? == ir::Type::Bool {
+                Ok(ir::Type::Bool)
+            } else {
+                Err("not expects Bool in function body".to_string())
+            }
+        }
+        E::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            if infer_function_expr(condition, params, functions, stack)? != ir::Type::Bool {
+                return Err("if condition must have type Bool".into());
+            }
+            let a = infer_function_expr(then_branch, params, functions, stack)?;
+            let b = infer_function_expr(else_branch, params, functions, stack)?;
+            if a != b {
+                return Err(format!(
+                    "if branches must return the same type, got {} and {}",
+                    a.as_str(),
+                    b.as_str()
+                ));
+            }
+            Ok(a)
+        }
+        E::Call { name, args } if functions.contains_key(name) => {
+            let target = &functions[name];
+            if is_relational_function(target) {
+                return Err(format!(
+                    "relational function `{name}` cannot be called from a scalar expression"
+                ));
+            }
+            if args.len() != target.params.len() {
+                return Err(format!(
+                    "function `{name}` expects {} argument(s), got {}",
+                    target.params.len(),
+                    args.len()
+                ));
+            }
+            for (arg, param) in args.iter().zip(&target.params) {
+                let got = infer_function_expr(arg, params, functions, stack)?;
+                let expected = ir::Type::from_name(&param.ty.name).unwrap();
+                if got != expected {
+                    return Err(format!(
+                        "argument `{}` to `{name}` expects {}, got {}",
+                        param.name,
+                        expected.as_str(),
+                        got.as_str()
+                    ));
+                }
+            }
+            infer_function_type(target, functions, stack)
+        }
+        _ => Err("function body must be a pure scalar expression over its parameters".to_string()),
+    }
+}
+
+/// Expand pure scalar function calls before relational lowering. This keeps the
+/// IR and SQL backend independent of source-level function declarations.
+fn expand_functions(
+    expr: &ast::Expr,
+    functions: &HashMap<String, ast::FunctionDecl>,
+    stack: &mut Vec<String>,
+) -> Result<ast::Expr, String> {
+    fn go(
+        expr: &ast::Expr,
+        functions: &HashMap<String, ast::FunctionDecl>,
+        stack: &mut Vec<String>,
+        env: &HashMap<String, ast::Expr>,
+    ) -> Result<ast::Expr, String> {
+        use ast::Expr as E;
+        Ok(match expr {
+            E::Ident(name) if env.contains_key(name) => env[name].clone(),
+            E::Call { name, args } if matches!(env.get(name), Some(E::Ident(_))) => {
+                let E::Ident(target) = &env[name] else {
+                    unreachable!()
+                };
+                if !functions.contains_key(target) {
+                    return Err(format!("`{target}` is not a declared function value"));
+                }
+                let rewritten = E::Call {
+                    name: target.clone(),
+                    args: args.clone(),
+                };
+                go(&rewritten, functions, stack, env)?
+            }
+            E::Call { name, args } if functions.contains_key(name) => {
+                let function = &functions[name];
+                if is_relational_function(function) {
+                    return Err(format!(
+                        "relational function `{name}` must be applied in a pipeline"
+                    ));
+                }
+                if stack.contains(name) {
+                    return Err(format!("recursive function `{name}` is not supported"));
+                }
+                if args.len() != function.params.len() {
+                    return Err(format!(
+                        "function `{name}` expects {} argument(s), got {}",
+                        function.params.len(),
+                        args.len()
+                    ));
+                }
+                let args = args
+                    .iter()
+                    .map(|arg| go(arg, functions, stack, env))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (param, arg) in function.params.iter().zip(&args) {
+                    if is_function_type(&param.ty.name)
+                        && !matches!(arg, E::Ident(name) if functions.contains_key(name))
+                    {
+                        return Err(format!(
+                            "argument `{}` to `{}` must be a statically known function name",
+                            param.name, function.name
+                        ));
+                    }
+                }
+                let checks = function
+                    .params
+                    .iter()
+                    .zip(&args)
+                    .filter_map(|(param, arg)| {
+                        ir::Type::from_name(&param.ty.name).map(|_| (arg.clone(), param.ty.clone()))
+                    })
+                    .collect::<Vec<_>>();
+                let mut local = HashMap::new();
+                for (param, arg) in function.params.iter().zip(args) {
+                    local.insert(param.name.clone(), arg);
+                }
+                stack.push(name.clone());
+                let body = go(&function.body, functions, stack, &local)?;
+                stack.pop();
+                E::FunctionInline {
+                    body: Box::new(body),
+                    checks,
+                }
+            }
+            E::Call { name, args } => E::Call {
+                name: name.clone(),
+                args: args
+                    .iter()
+                    .map(|x| go(x, functions, stack, env))
+                    .collect::<Result<_, _>>()?,
+            },
+            E::FunctionInline { body, checks } => E::FunctionInline {
+                body: Box::new(go(body, functions, stack, env)?),
+                checks: checks
+                    .iter()
+                    .map(|(expr, ty)| Ok((go(expr, functions, stack, env)?, ty.clone())))
+                    .collect::<Result<_, String>>()?,
+            },
+            E::Binary { left, op, right } => E::Binary {
+                left: Box::new(go(left, functions, stack, env)?),
+                op: op.clone(),
+                right: Box::new(go(right, functions, stack, env)?),
+            },
+            E::Unary { op, expr } => E::Unary {
+                op: op.clone(),
+                expr: Box::new(go(expr, functions, stack, env)?),
+            },
+            E::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => E::If {
+                condition: Box::new(go(condition, functions, stack, env)?),
+                then_branch: Box::new(go(then_branch, functions, stack, env)?),
+                else_branch: Box::new(go(else_branch, functions, stack, env)?),
+            },
+            E::Pipeline { head, steps } => {
+                let head = go(head, functions, stack, env)?;
+                let mut expanded_steps = Vec::new();
+                for step in steps {
+                    let relational = functions
+                        .get(&step.name)
+                        .filter(|function| is_relational_function(function));
+                    if let Some(function) = relational {
+                        if step.args.len() != 0 {
+                            return Err(format!(
+                                "relational function `{}` is used as a pipeline step and takes no step arguments",
+                                function.name
+                            ));
+                        }
+                        let E::Pipeline {
+                            head: function_head,
+                            steps: body_steps,
+                        } = &function.body
+                        else {
+                            return Err(format!(
+                                "relational function `{}` body must be a pipeline",
+                                function.name
+                            ));
+                        };
+                        if !matches!(function_head.as_ref(), E::Ident(param) if param == &function.params[0].name)
+                        {
+                            return Err(format!(
+                                "relational function `{}` must start its pipeline with parameter `{}`",
+                                function.name, function.params[0].name
+                            ));
+                        }
+                        if stack.contains(&function.name) {
+                            return Err(format!(
+                                "recursive function `{}` is not supported",
+                                function.name
+                            ));
+                        }
+                        stack.push(function.name.clone());
+                        for body_step in body_steps {
+                            let nested_pipeline = E::Pipeline {
+                                head: Box::new(E::Ident(function.params[0].name.clone())),
+                                steps: vec![body_step.clone()],
+                            };
+                            let expanded = go(&nested_pipeline, functions, stack, env)?;
+                            let E::Pipeline { steps, .. } = expanded else {
+                                unreachable!()
+                            };
+                            expanded_steps.extend(steps);
+                        }
+                        stack.pop();
+                    } else {
+                        expanded_steps.push(ast::PipelineStep {
+                            name: step.name.clone(),
+                            args: step
+                                .args
+                                .iter()
+                                .map(|a| go(a, functions, stack, env))
+                                .collect::<Result<_, _>>()?,
+                        });
+                    }
+                }
+                E::Pipeline {
+                    head: Box::new(head),
+                    steps: expanded_steps,
+                }
+            }
+            E::AggregateBody { fields } => E::AggregateBody {
+                fields: fields
+                    .iter()
+                    .map(|f| {
+                        Ok(ast::AggregateField {
+                            name: f.name.clone(),
+                            expr: go(&f.expr, functions, stack, env)?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
+            },
+            E::Lambda { params, body } => E::Lambda {
+                params: params.clone(),
+                body: Box::new(go(body, functions, stack, env)?),
+            },
+            E::Match { subject, arms } => E::Match {
+                subject: Box::new(go(subject, functions, stack, env)?),
+                arms: arms
+                    .iter()
+                    .map(|a| {
+                        Ok(ast::MatchArm {
+                            pattern: a.pattern.clone(),
+                            guard: a
+                                .guard
+                                .as_ref()
+                                .map(|g| go(g, functions, stack, env).map(Box::new))
+                                .transpose()?,
+                            value: go(&a.value, functions, stack, env)?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
+            },
+            E::Constructor { variant, fields } => E::Constructor {
+                variant: variant.clone(),
+                fields: fields
+                    .iter()
+                    .map(|(n, v)| Ok((n.clone(), go(v, functions, stack, env)?)))
+                    .collect::<Result<_, String>>()?,
+            },
+            E::Ident(_)
+            | E::String(_)
+            | E::Int(_)
+            | E::Bool(_)
+            | E::ColumnRef(_)
+            | E::QualifiedColumn { .. }
+            | E::Table { .. } => expr.clone(),
+        })
+    }
+    go(expr, functions, stack, &HashMap::new())
 }
 
 /// Lower a type declaration into an IR schema template.
@@ -245,11 +732,113 @@ fn lower_step(
         "aggregate" => lower_aggregate(input, step, variants),
         "filter" | "where" | "having" => lower_filter(input, step, variants),
         "select" | "project" => lower_select(input, step, variants),
+        "map" => lower_map(input, step, variants),
         "order_by" | "sort" => lower_sort(input, step, variants),
         "limit" => lower_limit(input, step),
         "distinct" => lower_distinct(input, step),
         other => Err(format!("unknown pipeline step `{other}`")),
     }
+}
+
+fn lower_map(
+    input: ir::Relation,
+    step: &ast::PipelineStep,
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<ir::Relation, String> {
+    if step.args.len() != 1 {
+        return Err("map expects one row lambda: map(row -> { FIELD = expr, ... })".to_string());
+    }
+    let ast::Expr::Lambda { params, body } = &step.args[0] else {
+        return Err("map argument must be a row lambda".to_string());
+    };
+    if params.len() != 1 {
+        return Err("map lambda must have exactly one parameter".to_string());
+    }
+    let body = qualify_map_body(body, &params[0], input.schema())?;
+    lower_select(
+        input,
+        &ast::PipelineStep {
+            name: "select".to_string(),
+            args: vec![body],
+        },
+        variants,
+    )
+}
+
+fn qualify_map_body(
+    body: &ast::Expr,
+    param: &str,
+    schema: &[ir::Field],
+) -> Result<ast::Expr, String> {
+    fn rewrite(expr: &ast::Expr, param: &str, schema: &[ir::Field]) -> Result<ast::Expr, String> {
+        use ast::Expr as E;
+        Ok(match expr {
+            E::QualifiedColumn { relation, name } if relation == param => {
+                let owners = schema
+                    .iter()
+                    .filter(|field| field.name == *name)
+                    .map(|field| field.relation.as_str())
+                    .collect::<std::collections::HashSet<_>>();
+                if owners.is_empty() {
+                    return Err(format!("map lambda references unknown field `{name}`"));
+                }
+                if owners.len() != 1 {
+                    return Err(format!(
+                        "map lambda field `{name}` is ambiguous after a join"
+                    ));
+                }
+                E::QualifiedColumn {
+                    relation: owners.into_iter().next().unwrap().to_string(),
+                    name: name.clone(),
+                }
+            }
+            E::Call { name, args } => E::Call {
+                name: name.clone(),
+                args: args
+                    .iter()
+                    .map(|x| rewrite(x, param, schema))
+                    .collect::<Result<_, _>>()?,
+            },
+            E::Binary { left, op, right } => E::Binary {
+                left: Box::new(rewrite(left, param, schema)?),
+                op: op.clone(),
+                right: Box::new(rewrite(right, param, schema)?),
+            },
+            E::Unary { op, expr } => E::Unary {
+                op: op.clone(),
+                expr: Box::new(rewrite(expr, param, schema)?),
+            },
+            E::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => E::If {
+                condition: Box::new(rewrite(condition, param, schema)?),
+                then_branch: Box::new(rewrite(then_branch, param, schema)?),
+                else_branch: Box::new(rewrite(else_branch, param, schema)?),
+            },
+            E::AggregateBody { fields } => E::AggregateBody {
+                fields: fields
+                    .iter()
+                    .map(|f| {
+                        Ok(ast::AggregateField {
+                            name: f.name.clone(),
+                            expr: rewrite(&f.expr, param, schema)?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
+            },
+            E::FunctionInline { body, checks } => E::FunctionInline {
+                body: Box::new(rewrite(body, param, schema)?),
+                checks: checks
+                    .iter()
+                    .map(|(expr, ty)| Ok((rewrite(expr, param, schema)?, ty.clone())))
+                    .collect::<Result<_, String>>()?,
+            },
+            other => other.clone(),
+        })
+    }
+    rewrite(body, param, schema)
 }
 
 /// Lower a join step: `left_join(right, (l, r) -> condition)`, `inner_join(...)`, etc.
@@ -639,6 +1228,23 @@ fn lower_scalar_expr_with_bindings(
                 args: lowered_args,
             })
         }
+        ast::Expr::FunctionInline { body, checks } => {
+            for (argument, expected) in checks {
+                let value = lower_scalar_expr_with_bindings(argument, scope, variants, bindings)?;
+                let actual = infer_expr_type(&value, scope)?;
+                let expected = ir::Type::from_name(&expected.name).ok_or_else(|| {
+                    format!("unsupported function parameter type `{}`", expected.name)
+                })?;
+                if actual != expected {
+                    return Err(format!(
+                        "function argument expects {}, got {}",
+                        expected.as_str(),
+                        actual.as_str()
+                    ));
+                }
+            }
+            lower_scalar_expr_with_bindings(body, scope, variants, bindings)
+        }
         ast::Expr::Unary { op, expr } => {
             let expr = lower_scalar_expr_with_bindings(expr, scope, variants, bindings)?;
             let op = match op {
@@ -747,6 +1353,33 @@ fn lower_scalar_expr_with_bindings(
         }
         ast::Expr::Match { subject, arms } => {
             lower_match_expression(subject, arms, scope, variants, bindings)
+        }
+        ast::Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let condition = lower_scalar_expr_with_bindings(condition, scope, variants, bindings)?;
+            if infer_expr_type(&condition, scope)? != ir::Type::Bool {
+                return Err("if condition must have type Bool".to_string());
+            }
+            let then_branch =
+                lower_scalar_expr_with_bindings(then_branch, scope, variants, bindings)?;
+            let else_branch =
+                lower_scalar_expr_with_bindings(else_branch, scope, variants, bindings)?;
+            let then_ty = infer_expr_type(&then_branch, scope)?;
+            let else_ty = infer_expr_type(&else_branch, scope)?;
+            if then_ty != else_ty {
+                return Err(format!(
+                    "if branches must return the same type, got {} and {}",
+                    then_ty.as_str(),
+                    else_ty.as_str()
+                ));
+            }
+            Ok(ir::Expr::IfCase {
+                arms: vec![(condition, then_branch)],
+                else_expr: Box::new(else_branch),
+            })
         }
         other => Err(format!(
             "unsupported scalar expression in v0 lowering: {other:?}"
@@ -1369,6 +2002,21 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             .first()
             .map(|arm| infer_expr_type(&arm.value, scope))
             .unwrap_or_else(|| Err("match requires at least one arm".to_string())),
+        ir::Expr::IfCase { arms, else_expr } => {
+            let then_ty = arms
+                .first()
+                .map(|(_, value)| infer_expr_type(value, scope))
+                .unwrap_or_else(|| Err("if requires a then branch".to_string()))?;
+            let else_ty = infer_expr_type(else_expr, scope)?;
+            if then_ty != else_ty {
+                return Err(format!(
+                    "if branches must return the same type, got {} and {}",
+                    then_ty.as_str(),
+                    else_ty.as_str()
+                ));
+            }
+            Ok(then_ty)
+        }
         ir::Expr::Construct { ty, .. } => Ok(ir::Type::Adt(ty.clone())),
         ir::Expr::IsNull { .. } => Ok(ir::Type::Bool),
         ir::Expr::FieldAccess { ty, .. } => Ok(ty.clone()),
@@ -1467,6 +2115,158 @@ sales
         let plans = lower_file(&ast).expect("lower");
         assert_eq!(plans.len(), 1);
         assert!(matches!(plans[0], ir::Relation::Limit { .. }));
+    }
+
+    #[test]
+    fn inlines_scalar_function_and_if_to_sql_case() {
+        let source = r#"fn classify(amount: Decimal) =
+    if amount >= 1000 then "high"
+    else if amount >= 100 then "medium"
+    else "low"
+
+type Sale = { AMOUNT: Decimal }
+table<Sale>("SALES") |> select { CATEGORY = classify(.AMOUNT) }
+"#;
+        let file = parse_file(source).expect("parse function example");
+        let plans = lower_file(&file).expect("lower function example");
+        let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
+        assert!(
+            sql.contains("CASE WHEN (t0.AMOUNT >= 1000) THEN 'high'"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("WHEN (t0.AMOUNT >= 100) THEN 'medium'"),
+            "{sql}"
+        );
+        assert!(sql.contains("ELSE 'low' END"), "{sql}");
+    }
+
+    #[test]
+    fn rejects_recursive_scalar_function() {
+        let file = parse_file("fn loop(x: Int) = loop(x)\ntype T = { X: Int }\ntable<T>(\"T\") |> select { X = loop(.X) }").expect("parse");
+        let error = lower_file(&file).unwrap_err();
+        assert!(error.contains("recursive function `loop`"), "{error}");
+    }
+
+    #[test]
+    fn validates_function_return_annotations_and_rejects_unused_recursion() {
+        let mismatch =
+            parse_file("fn wrong(x: Int) -> String = x\ntype T = { X: Int }\ntable<T>(\"T\")")
+                .expect("parse");
+        assert!(
+            lower_file(&mismatch)
+                .unwrap_err()
+                .contains("declares return type String")
+        );
+        let recursive =
+            parse_file("fn loop(x: Int) -> Int = loop(x)\ntype T = { X: Int }\ntable<T>(\"T\")")
+                .expect("parse");
+        assert!(
+            lower_file(&recursive)
+                .unwrap_err()
+                .contains("recursive function `loop`")
+        );
+    }
+
+    #[test]
+    fn inlines_relational_function_and_map_lambda() {
+        let source = r#"fn positive_amount(rows: Table<Sale>) -> Table<Sale> =
+    rows |> filter(.AMOUNT > 0)
+
+type Sale = { SALE_ID: Int, AMOUNT: Decimal }
+table<Sale>("SALES")
+    |> positive_amount
+    |> map(s -> { ID = s.SALE_ID, AMOUNT = s.AMOUNT })
+"#;
+        let file = parse_file(source).expect("parse relational example");
+        let plans = lower_file(&file).expect("lower relational example");
+        assert!(matches!(plans[0], ir::Relation::Project { .. }));
+        let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
+        assert!(sql.contains("WHERE (t0.AMOUNT > 0)"), "{sql}");
+        assert!(sql.contains("t0.SALE_ID AS ID"), "{sql}");
+    }
+
+    #[test]
+    fn statically_resolves_higher_order_function_arguments() {
+        let source = r#"fn apply(f: Function, x: Int) = f(x)
+fn increment(x: Int) -> Int = x + 1
+
+type Row = { VALUE: Int }
+table<Row>("ROWS") |> map(r -> { VALUE = apply(increment, r.VALUE) })
+"#;
+        let file = parse_file(source).expect("parse higher-order example");
+        let plans = lower_file(&file).expect("lower higher-order example");
+        let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
+        assert!(sql.contains("(t0.VALUE + 1) AS VALUE"), "{sql}");
+    }
+
+    #[test]
+    fn validates_scalar_function_argument_types_at_query_call_sites() {
+        let source = r#"fn ignore(value: Int) -> String = "ignored"
+type Row = { NAME: String }
+table<Row>("ROWS") |> map(r -> { VALUE = ignore(r.NAME) })
+"#;
+        let file = parse_file(source).expect("parse typed call");
+        let error = lower_file(&file).unwrap_err();
+        assert!(
+            error.contains("function argument expects Int, got String"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn row_polymorphic_filter_preserves_each_input_schema() {
+        let source = r#"fn positive_amount(rows) =
+    rows |> filter(.AMOUNT > 0)
+
+type Sale = { ID: Int, AMOUNT: Decimal }
+type Refund = { ID: Int, AMOUNT: Decimal, REASON: String }
+
+table<Sale>("SALES") |> positive_amount
+table<Refund>("REFUNDS") |> positive_amount
+"#;
+        let file = parse_file(source).expect("parse generic relational function");
+        let plans = lower_file(&file).expect("lower generic relational function");
+        assert_eq!(plans.len(), 2);
+        assert_eq!(
+            plans[0]
+                .schema()
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["ID", "AMOUNT"]
+        );
+        assert_eq!(
+            plans[1]
+                .schema()
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["ID", "AMOUNT", "REASON"]
+        );
+    }
+
+    #[test]
+    fn rejects_recursive_relational_functions_and_non_pipeline_bodies() {
+        let recursive = parse_file(
+            "fn loop(rows) = rows |> loop\ntype T = { ID: Int }\ntable<T>(\"T\") |> loop",
+        )
+        .expect("parse recursive relational function");
+        assert!(
+            lower_file(&recursive)
+                .unwrap_err()
+                .contains("recursive function `loop`")
+        );
+
+        let malformed = parse_file(
+            "fn broken(rows: Table<T>) -> Table<T> = rows\ntype T = { ID: Int }\ntable<T>(\"T\") |> broken",
+        )
+        .expect("parse malformed relational function");
+        assert!(
+            lower_file(&malformed)
+                .unwrap_err()
+                .contains("body must be a pipeline")
+        );
     }
 
     #[test]

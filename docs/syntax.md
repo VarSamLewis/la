@@ -26,6 +26,67 @@ match payment {
 }
 ```
 
+## Functions (initial support)
+
+Top-level scalar functions have typed parameters, an optional return type, and a
+single expression body. Calls are expanded at compile time, so no database UDF
+is registered. `if` expressions become SQL `CASE` expressions.
+
+```la
+fn classify(amount: Decimal) -> String =
+    if amount >= 1000 then "high"
+    else if amount >= 100 then "medium"
+    else "low"
+
+type Sale = {
+    SALE_ID: Int,
+    AMOUNT: Decimal
+}
+
+table<Sale>("SALES")
+|> select {
+    ID = .SALE_ID,
+    CATEGORY = classify(.AMOUNT)
+}
+```
+
+Scalar function bodies support `Int`, `Decimal`, `Bool`, and `String` values,
+function calls, arithmetic/comparisons, and conditionals. Relational functions
+take one `Table<T>` parameter and can compose existing relational operators;
+they are expanded into the caller's plan, so there are no intermediate queries.
+`map(row -> { ... })` is projection syntax and lowers to the existing select IR.
+Function declarations may refer to later declarations; recursive calls are
+rejected. Function names can be passed as arguments to parameters declared
+`Function`; those calls are statically resolved and inlined, without runtime
+closures or computed function values.
+
+```la
+fn positive_sales(rows: Table<Sale>) -> Table<Sale> =
+    rows |> filter(.AMOUNT > 0)
+
+table<Sale>("SALES")
+|> positive_sales
+|> map(sale -> {
+    ID = sale.SALE_ID,
+    AMOUNT = sale.AMOUNT
+})
+```
+
+A relational function may omit its row parameter type to make a schema-preserving
+transformation generic over record fields:
+
+```la
+fn positive_amount(rows) =
+    rows |> filter(.AMOUNT > 0)
+
+table<Sale>("SALES") |> positive_amount
+table<Refund>("REFUNDS") |> positive_amount
+```
+
+The caller's schema is retained, and each call checks referenced fields against
+its concrete input. This initial support is limited to one untyped relational
+parameter; it is not yet a general structural type-inference system.
+
 ```la
 type Payment =
     Card { last4: String }
@@ -98,11 +159,17 @@ GROUP BY c.CUSTOMER_ID;
 | `type Name = A { ... } \| B { ... }` | Declare a payload ADT | `type Payment = Card { last4: String } \| Bank { reference: String }` |
 | `match value { ... }` | Exhaustively branch on an enum | `match .STATUS { Pending -> "open", Completed -> "done" }` |
 | `let name = ...` | Bind a relation/value to a name | `let customers = table<Customer>("CUSTOMER")` |
+| `fn name(x: Type) [-> Type] = expr` | Declare an inline pure scalar function | `fn classify(amount: Decimal) = if amount > 10 then "high" else "low"` |
+| `Function` parameter | Statically pass a named function to another function | `fn apply(f: Function, x: Int) = f(x)` |
+| Untyped row parameter | Declare a schema-preserving generic relational function | `fn positive_amount(rows) = rows |> filter(.AMOUNT > 0)` |
+| `if condition then a else b` | Scalar conditional, emitted as SQL `CASE` | `if .AMOUNT > 10 then "high" else "low"` |
+| `Table<T>` function types | Type a relational function parameter/result | `fn f(rows: Table<Sale>) -> Table<Sale> = ...` |
 | `table<T>("NAME")` | Reference a database table with a declared La schema | `table<Customer>("CUSTOMER")` |
 | `left_join(right, (l, r) -> ...)` | Left join with explicit left/right bindings | `left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)` |
 | `inner_join(right, (l, r) -> ...)` | Inner join with explicit bindings | `inner_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)` |
 | `filter(pred)` / `where(pred)` | Filter rows by predicate | `filter(.AMOUNT > 10)` |
 | `select(...)` / `project(...)` | Select/project columns | `select(.CUSTOMER_ID, .NAME)` or `select { A = .AMOUNT }` |
+| `map(row -> { ... })` | Project a relation using row-qualified fields | `map(s -> { ID = s.SALE_ID })` |
 | `group_by(.COLUMN, ...)` | Group rows by key columns | `group_by(.CUSTOMER_ID)` |
 | `aggregate { NAME = expr }` | Compute named aggregates over groups | `aggregate { AVG_AMOUNT = avg(.AMOUNT) }` |
 | `order_by(...)` / `sort(...)` | Sort rows; supports `asc(...)`/`desc(...)` | `order_by(desc(.AMOUNT))` |
@@ -134,5 +201,5 @@ GROUP BY c.CUSTOMER_ID;
 - **Ambiguity is explicit**. After joins, an unqualified column reference like `.CUSTOMER_ID` is rejected if both inputs provide that column; qualify it (for example, `c.CUSTOMER_ID`).
 - **Comments**. Line comments begin with `//` and may appear wherever whitespace is allowed.
 - **SQL emission is intentionally simple**. Some composed queries emit nested subqueries; correctness is prioritized over SQL prettiness for now.
-- **Still deferred**. Row polymorphism, modules/imports, general user-defined
-  functions, and non-DuckDB backends.
+- **Still deferred**. Runtime/computed function values, general structural type
+  inference, modules/imports, effects, and non-DuckDB backends.

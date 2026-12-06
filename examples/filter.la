@@ -1,4 +1,4 @@
--- Select customers above an identifier threshold.
+-- Filter customers with a clear threshold and return their names and IDs.
 type Customer = {
     CUSTOMER_ID: Int,
     NAME: String
@@ -8,5 +8,6 @@ type Customer = {
 let customers = table<Customer>("CUSTOMER")
 
 customers
-    |> filter(.CUSTOMER_ID > 1)
+    |> filter(.CUSTOMER_ID >= 3)
     |> select(.CUSTOMER_ID, .NAME)
+    |> order_by(asc(.CUSTOMER_ID))

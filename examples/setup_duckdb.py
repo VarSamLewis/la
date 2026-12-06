@@ -31,14 +31,23 @@ CREATE TABLE SALES (
 INSERT INTO CUSTOMER (CUSTOMER_ID, NAME) VALUES
     (1, 'Alice'),
     (2, 'Bob'),
-    (3, 'Carol');
+    (3, 'Carol'),
+    (4, 'Darius'),
+    (5, 'Eve'),
+    (6, 'No Sales');
 
 INSERT INTO SALES (SALE_ID, CUSTOMER_ID, AMOUNT) VALUES
     (1, 1, 10.00),
     (2, 1, 20.00),
     (3, 2, 5.00),
     (4, 3, 7.50),
-    (5, 3, 12.50);
+    (5, 3, 12.50),
+    (6, 4, 42.00),
+    (7, 4, 18.25),
+    (8, 5, 99.99),
+    (9, 2, 31.00),
+    (10, 1, 3.50),
+    (11, 5, 12.00);
 
 -- Portable flattened representation of examples/payload_adt.la.
 CREATE TABLE INVOICES (
@@ -53,7 +62,11 @@ CREATE TABLE INVOICES (
 
 INSERT INTO INVOICES VALUES
     (1, 'Card', '1234', 'Email', 'billing@example.com', NULL, NULL),
-    (2, 'BankTransfer', NULL, NULL, NULL, NULL, 'wire-789');
+    (2, 'BankTransfer', NULL, NULL, NULL, NULL, 'wire-789'),
+    (3, 'Card', '5555', 'Phone', NULL, '+1-555-0103', NULL),
+    (4, 'BankTransfer', NULL, NULL, NULL, NULL, 'wire-456'),
+    (5, 'Card', '9999', 'Email', 'eve@example.com', NULL, NULL),
+    (6, 'Card', '0000', 'Phone', NULL, '+1-555-0106', NULL);
 
 -- Explicit native DuckDB STRUCT variant. Run with `la run --native-adts`.
 CREATE TABLE INVOICES_NATIVE (
@@ -70,7 +83,11 @@ CREATE TABLE INVOICES_NATIVE (
 
 INSERT INTO INVOICES_NATIVE VALUES
     (1, struct_pack(tag := 'Card', card_last4 := '1234', card_billing_tag := 'Email', card_billing_email_address := 'billing@example.com', card_billing_phone_number := NULL, bank_transfer_reference := NULL)),
-    (2, struct_pack(tag := 'BankTransfer', card_last4 := NULL, card_billing_tag := NULL, card_billing_email_address := NULL, card_billing_phone_number := NULL, bank_transfer_reference := 'wire-789'));
+    (2, struct_pack(tag := 'BankTransfer', card_last4 := NULL, card_billing_tag := NULL, card_billing_email_address := NULL, card_billing_phone_number := NULL, bank_transfer_reference := 'wire-789')),
+    (3, struct_pack(tag := 'Card', card_last4 := '5555', card_billing_tag := 'Phone', card_billing_email_address := NULL, card_billing_phone_number := '+1-555-0103', bank_transfer_reference := NULL)),
+    (4, struct_pack(tag := 'BankTransfer', card_last4 := NULL, card_billing_tag := NULL, card_billing_email_address := NULL, card_billing_phone_number := NULL, bank_transfer_reference := 'wire-456')),
+    (5, struct_pack(tag := 'Card', card_last4 := '9999', card_billing_tag := 'Email', card_billing_email_address := 'eve@example.com', card_billing_phone_number := NULL, bank_transfer_reference := NULL)),
+    (6, struct_pack(tag := 'Card', card_last4 := '0000', card_billing_tag := 'Phone', card_billing_email_address := NULL, card_billing_phone_number := '+1-555-0106', bank_transfer_reference := NULL));
 """
 
 

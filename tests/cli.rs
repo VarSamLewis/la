@@ -16,8 +16,26 @@ fn help_is_available_without_a_source_file() {
     let output = la().arg("--help").output().expect("run la");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("la parse [--show] <file.la>"));
+    assert!(stdout.contains("la [--verbose] parse [--show] <file.la>"));
     assert!(stdout.contains("-V, --version"));
+    assert!(stdout.contains("--verbose"));
+}
+
+#[test]
+fn verbose_flag_emits_debug_logs_to_stderr() {
+    let quiet = la()
+        .args(["parse", "examples/v0.la"])
+        .output()
+        .expect("run quiet parse");
+    assert!(quiet.status.success());
+    assert!(!String::from_utf8_lossy(&quiet.stderr).contains("[DEBUG]"));
+
+    let verbose = la()
+        .args(["--verbose", "parse", "examples/v0.la"])
+        .output()
+        .expect("run verbose parse");
+    assert!(verbose.status.success());
+    assert!(String::from_utf8_lossy(&verbose.stderr).contains("[DEBUG]"));
 }
 
 #[test]

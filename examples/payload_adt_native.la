@@ -26,6 +26,11 @@ invoices
             Card { last4 } -> last4 == "1234",
             BankTransfer { reference } -> reference == "wire-789"
         },
+        PAYMENT_KIND = match .PAYMENT {
+            Card { last4 } if last4 == "1234" -> "verified-card",
+            Card { last4 } -> "other-card",
+            _ -> "bank-transfer"
+        },
         BILLING_CONTACT = match .PAYMENT {
             Card { billing } -> match billing {
                 Email { address } -> address,

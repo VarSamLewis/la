@@ -21,8 +21,24 @@ pub enum Item {
     TypeDecl(TypeDecl),
     /// A name binding, e.g. `let customers = table<Customer>("CUSTOMER")`.
     Let(LetBinding),
+    /// A pure scalar function declaration.
+    Function(FunctionDecl),
     /// A bare expression, e.g. the final pipeline query in the v0 example.
     Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionDecl {
+    pub name: String,
+    pub params: Vec<FunctionParam>,
+    pub return_type: Option<TypeRef>,
+    pub body: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionParam {
+    pub name: String,
+    pub ty: TypeRef,
 }
 
 /// A type declaration defining either a row/schema shape or an enum ADT.
@@ -140,6 +156,12 @@ pub enum Expr {
         args: Vec<Expr>,
     },
 
+    /// Internal lowering wrapper retaining call-site argument type checks.
+    FunctionInline {
+        body: Box<Expr>,
+        checks: Vec<(Expr, TypeRef)>,
+    },
+
     /// A unary operator expression, e.g. `not .ACTIVE`.
     Unary { op: UnaryOp, expr: Box<Expr> },
 
@@ -157,6 +179,11 @@ pub enum Expr {
     Match {
         subject: Box<Expr>,
         arms: Vec<MatchArm>,
+    },
+    If {
+        condition: Box<Expr>,
+        then_branch: Box<Expr>,
+        else_branch: Box<Expr>,
     },
     Constructor {
         variant: String,

@@ -11,6 +11,25 @@ use std::path::Path;
 use std::process;
 
 use la::check::{CheckEvent, StepStatus};
+use log::{Level, LevelFilter, Metadata, Record};
+
+struct CliLogger;
+
+static LOGGER: CliLogger = CliLogger;
+
+impl log::Log for CliLogger {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.level() <= Level::Debug
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        if self.enabled(record.metadata()) {
+            eprintln!("[{}] {}", record.level(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
 
 fn main() {
     // Collect command-line arguments, skipping argv[0] (the program name).
@@ -18,8 +37,12 @@ fn main() {
 
     // Handle informational flags before requiring a command or source file.
     // These flags intentionally work on their own, like conventional CLI tools.
-    if args.len() == 1 {
-        match args[0].as_str() {
+    let informational_args = args
+        .iter()
+        .filter(|arg| arg.as_str() != "--verbose")
+        .collect::<Vec<_>>();
+    if informational_args.len() == 1 {
+        match informational_args[0].as_str() {
             "--help" | "-h" => {
                 print_usage();
                 return;
@@ -41,6 +64,15 @@ fn main() {
             process::exit(2);
         }
     };
+
+    init_logging(parsed.verbose);
+    log::debug!(
+        "command={} source={} database={:?} native_adts={}",
+        parsed.command,
+        parsed.path,
+        parsed.db,
+        parsed.native_adts
+    );
 
     // Read the full source file into a UTF-8 string.
     let source = match fs::read_to_string(&parsed.path) {
@@ -72,6 +104,15 @@ fn main() {
     }
 }
 
+fn init_logging(verbose: bool) {
+    log::set_logger(&LOGGER).expect("CLI logger is initialized once");
+    log::set_max_level(if verbose {
+        LevelFilter::Debug
+    } else {
+        LevelFilter::Off
+    });
+}
+
 /// Print command usage and available informational flags.
 fn print_usage() {
     println!(
@@ -80,23 +121,23 @@ fn print_usage() {
     );
     println!();
     println!("usage:");
-    println!("  la parse [--show] <file.la>");
-    println!("  la compile --db <db.duckdb> <file.la>");
-    println!("  la run [--native-adts] <file.la> [db.duckdb]");
-    println!("  la compile --native-adts --db <db.duckdb> <file.la>");
+    println!("  la [--verbose] parse [--show] <file.la>");
+    println!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
+    println!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
     println!();
     println!("options:");
     println!("  -h, --help       Print this help message");
     println!("  -V, --version    Print the La version");
     println!("      --native-adts Use native DuckDB STRUCT columns (requires matching catalog)");
+    println!("      --verbose    Enable debug-level diagnostic logs");
 }
 
 /// Print command usage to stderr for argument errors.
 fn print_usage_to_stderr() {
     eprintln!("usage:");
-    eprintln!("  la parse [--show] <file.la>");
-    eprintln!("  la compile --db <db.duckdb> <file.la>");
-    eprintln!("  la run [--native-adts] <file.la> [db.duckdb]");
+    eprintln!("  la [--verbose] parse [--show] <file.la>");
+    eprintln!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
+    eprintln!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
 }
 
 /// Parsed CLI arguments.
@@ -106,10 +147,17 @@ struct Args {
     show_ast: bool,
     db: Option<String>,
     native_adts: bool,
+    verbose: bool,
 }
 
 /// Parse CLI arguments into a structured form.
 fn parse_args(args: &[String]) -> Result<Args, String> {
+    let verbose = args.iter().any(|arg| arg == "--verbose");
+    let args = args
+        .iter()
+        .filter(|arg| arg.as_str() != "--verbose")
+        .cloned()
+        .collect::<Vec<_>>();
     if args.is_empty() {
         return Err("missing command".to_string());
     }
@@ -122,6 +170,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             show_ast: false,
             db: None,
             native_adts: false,
+            verbose,
         });
     }
 
@@ -196,6 +245,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         show_ast,
         db,
         native_adts,
+        verbose,
     })
 }
 
@@ -245,6 +295,7 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
         eprintln!("\n{path}: compile failed\nerror: [physical optimization] {err}");
         process::exit(1);
     });
+    log::debug!("physical optimization produced {} plan(s)", plans.len());
 
     // Stage 5: catalog check against the target database.
     print_check_event(CheckEvent {
@@ -282,7 +333,10 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
     let mut sqls = Vec::new();
     for (idx, plan) in plans.iter().enumerate() {
         match la::sql::emit_sql(plan) {
-            Ok(sql) => sqls.push(sql),
+            Ok(sql) => {
+                log::debug!("emitted SQL for query {}:\n{}", idx + 1, sql);
+                sqls.push(sql);
+            }
             Err(err) => {
                 let msg = if plans.len() > 1 {
                     format!("query {}: {err}", idx + 1)
@@ -349,6 +403,7 @@ fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
         eprintln!("\n{path}: run failed\nerror: [physical optimization] {err}");
         process::exit(1);
     });
+    log::debug!("physical optimization produced {} plan(s)", plans.len());
 
     // Catalog check against the target database.
     print_check_event(CheckEvent {
@@ -382,7 +437,10 @@ fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
     let mut sqls = Vec::new();
     for (idx, plan) in plans.iter().enumerate() {
         match la::sql::emit_sql(plan) {
-            Ok(sql) => sqls.push(sql),
+            Ok(sql) => {
+                log::debug!("emitted SQL for query {}:\n{}", idx + 1, sql);
+                sqls.push(sql);
+            }
             Err(err) => {
                 let msg = if plans.len() > 1 {
                     format!("query {}: {err}", idx + 1)
@@ -421,7 +479,10 @@ fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
     let mut outputs = Vec::new();
     for (idx, sql) in sqls.iter().enumerate() {
         match la::backend::duckdb::run(db_path, sql) {
-            Ok(output) => outputs.push(output),
+            Ok(output) => {
+                log::debug!("executed query {} successfully", idx + 1);
+                outputs.push(output);
+            }
             Err(err) => {
                 let msg = if sqls.len() > 1 {
                     format!("query {}: {err}", idx + 1)
@@ -544,5 +605,18 @@ mod tests {
         .unwrap();
         assert!(native.native_adts);
         assert!(parse_args(&["parse".into(), "--native-adts".into(), "test.la".into()]).is_err());
+
+        let verbose = parse_args(&[
+            "--verbose".into(),
+            "run".into(),
+            "test.la".into(),
+            "test.duckdb".into(),
+        ])
+        .unwrap();
+        assert!(verbose.verbose);
+
+        let verbose_after_command =
+            parse_args(&["parse".into(), "--verbose".into(), "test.la".into()]).unwrap();
+        assert!(verbose_after_command.verbose);
     }
 }

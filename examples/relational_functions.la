@@ -1,0 +1,17 @@
+-- Relational functions expand into one lazy relational plan; map projects rows.
+fn positive_sales(rows: Table<Sale>) -> Table<Sale> =
+    rows |> filter(.AMOUNT > 0)
+
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+table<Sale>("SALES")
+    |> positive_sales
+    |> map(sale -> {
+        ID = sale.SALE_ID,
+        CUSTOMER_ID = sale.CUSTOMER_ID,
+        AMOUNT = sale.AMOUNT
+    })

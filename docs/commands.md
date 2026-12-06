@@ -19,6 +19,7 @@ of DuckDB's C++ source tree. On NixOS, run development commands through
 
 ```bash
 nix develop -c cargo run -- run examples/v0.la examples/v0.duckdb
+nix develop -c cargo run -- --verbose run examples/v0.la examples/v0.duckdb
 ```
 
 For a self-contained build that compiles DuckDB from source, explicitly enable
@@ -83,6 +84,11 @@ The check pipeline is:
 4. **Type/shape checks** - validate pipeline shapes and expression types.
 5. **Catalog checks** - compare declared La schemas with the target DuckDB catalog (`compile`/`run`).
 6. **SQL emit / execute** - generate SQL (`compile`) and optionally execute it (`run`).
+
+Pass `--verbose` before or after the command to enable debug-level diagnostic
+logs on stderr. For example, `la run --verbose examples/v0.la examples/v0.duckdb`
+logs the parsed AST, lowered plans, and emitted SQL without changing normal
+progress/result output.
 
 `parse` is backend-independent and CI-friendly. `compile`/`run` are backend-aware.
 
@@ -267,14 +273,16 @@ Running examples/v0.la
 [ok] Execution
 
 == Result ==
-┌─────────────┬────────────┐
-│ CUSTOMER_ID │ AVG_AMOUNT │
-│    int32    │   double   │
-├─────────────┼────────────┤
-│           1 │       15.0 │
-│           2 │        5.0 │
-│           3 │       10.0 │
-└─────────────┴────────────┘
+┌─────────────┬────────────┬────────────────────┬──────────────┐
+│ CUSTOMER_ID │ SALE_COUNT │ AVG_AMOUNT         │ TOTAL_AMOUNT │
+├─────────────┼────────────┼────────────────────┼──────────────┤
+│ 1           │ 3          │ 11.166666666666666 │ 33.500       │
+│ 2           │ 2          │ 18                 │ 36.000       │
+│ 3           │ 2          │ 10                 │ 20.000       │
+│ 4           │ 2          │ 30.125             │ 60.250       │
+│ 5           │ 2          │ 55.995             │ 111.990      │
+│ 6           │ 0          │ NULL               │ NULL         │
+└─────────────┴────────────┴────────────────────┴──────────────┘
 ```
 
 ## Notes

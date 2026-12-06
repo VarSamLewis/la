@@ -566,6 +566,18 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
                 Ok(sql)
             }
         }
+        ir::Expr::IfCase { arms, else_expr } => {
+            let mut sql = String::from("CASE");
+            for (condition, value) in arms {
+                sql.push_str(&format!(
+                    " WHEN {} THEN {}",
+                    render_expr(condition)?,
+                    render_expr(value)?
+                ));
+            }
+            sql.push_str(&format!(" ELSE {} END", render_expr(else_expr)?));
+            Ok(sql)
+        }
         ir::Expr::Construct {
             variant,
             fields,

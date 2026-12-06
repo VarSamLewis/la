@@ -15,4 +15,5 @@ duckdb-system = ["duckdb-backend"]
 
 [dependencies]
 duckdb = { version = "1.20001.0", optional = true }
+log = "0.4"
 winnow = "1.0.5"

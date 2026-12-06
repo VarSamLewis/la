@@ -70,9 +70,9 @@ nix develop -c python3 examples/setup_duckdb.py target/payload_adt.duckdb
 nix develop -c cargo run -- run --native-adts examples/payload_adt_native.la target/payload_adt.duckdb
 ```
 
-`--native-adts` requires a catalog-compatible `STRUCT` column and errors rather
-than silently using the flattened layout when the requested native schema is
-absent or incompatible.
+When the catalog contains a compatible native `STRUCT`, DuckDB uses it
+automatically. `--native-adts` makes that representation mandatory and errors
+if the requested native schema is absent or incompatible.
 
 The check pipeline is:
 

@@ -40,6 +40,13 @@ pub mod duckdb {
         Err(UNAVAILABLE.to_string())
     }
 
+    pub fn optimize_adt_plans(
+        _path: &str,
+        _plans: &[ir::Relation],
+    ) -> Result<Vec<ir::Relation>, String> {
+        Err(UNAVAILABLE.to_string())
+    }
+
     pub fn run(_path: &str, _sql: &str) -> Result<String, String> {
         Err(UNAVAILABLE.to_string())
     }

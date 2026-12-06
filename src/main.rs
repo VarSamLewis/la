@@ -239,7 +239,7 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
     };
     let plans = match native_adts {
         true => la::backend::duckdb::optimize_native_adt_plans(db_path, &result.plans),
-        false => Ok(result.plans.clone()),
+        false => la::backend::duckdb::optimize_adt_plans(db_path, &result.plans),
     }
     .unwrap_or_else(|err| {
         eprintln!("\n{path}: compile failed\nerror: [physical optimization] {err}");
@@ -343,7 +343,7 @@ fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
     };
     let plans = match native_adts {
         true => la::backend::duckdb::optimize_native_adt_plans(db_path, &result.plans),
-        false => Ok(result.plans.clone()),
+        false => la::backend::duckdb::optimize_adt_plans(db_path, &result.plans),
     }
     .unwrap_or_else(|err| {
         eprintln!("\n{path}: run failed\nerror: [physical optimization] {err}");

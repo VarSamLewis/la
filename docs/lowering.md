@@ -21,9 +21,9 @@ field paths under a native `STRUCT` column. The default remains flattened.
    know how a declared La type maps to one or more database columns.
 4. **Lower after type checking.** SQL generation consumes resolved typed IR,
    never source syntax directly.
-5. **Physical representation is deterministic.** Native backend types are an
-   explicit optimization choice, never inferred silently from whichever
-   catalog happens to be connected.
+5. **Physical representation is explicit at the catalog boundary.** The
+   portable form is the default; DuckDB may use a matching native schema when
+   catalog inspection confirms that representation is available.
 
 ## Scalar types
 
@@ -155,15 +155,16 @@ catalog validation and SQL backends.
 
 ### Native backend representations: explicit opt-in
 
-DuckDB may optimize the same logical type without changing La semantics, but
-only when the user explicitly requests native types with `--native-adts`.
-There is no automatic catalog-driven switch: implicit representation changes
-would make builds and migrations depend on the database currently connected.
-The default remains portable flattening.
+DuckDB may optimize the same logical type without changing La semantics. In
+normal `run`/`compile` mode it selects a native representation only when the
+catalog already has a compatible `STRUCT`; otherwise it keeps the portable
+flattened plan. `--native-adts` makes the native representation mandatory and
+fails if that schema is unavailable. This lets catalog compatibility drive an
+optimization without silently changing or migrating stored data.
 
-The backend verifies that the catalog has the requested representation and
-errors if it does not; it does not silently fall back to a different physical
-schema.
+The backend verifies the catalog representation before rewriting the plan.
+The strict `--native-adts` flag is useful in CI when a deployment is expected
+to use native columns.
 
 DuckDB's current native mapping uses a `STRUCT` with a `tag` field and one
 nullable field for each flattened payload path. For `Payment`, a compatible

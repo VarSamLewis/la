@@ -115,9 +115,10 @@ GROUP BY c.CUSTOMER_ID;
   implemented yet.
 - **Enum matches.** `match` accepts every variant of an enum exactly once and
   all branches must have the same type. It lowers to SQL `CASE`.
-- DuckDB-native table `STRUCT` optimization is an explicit opt-in through
-  `--native-adts`; the catalog must already contain a compatible schema.
-  DuckDB `ENUM` tag members are accepted as well as `VARCHAR` members.
+- DuckDB uses native table `STRUCT` columns when the catalog already provides a
+  compatible schema. `--native-adts` requires that layout instead of falling
+  back to flattened columns. DuckDB `ENUM` tag members are accepted as well as
+  `VARCHAR` members.
 - Physical schema nullability, naming, and native-representation selection
   follow the design decisions in [lowering.md](lowering.md).
 - **Schemas are declared in La**. The compiler uses these declarations for type checking and SQL generation.

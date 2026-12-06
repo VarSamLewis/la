@@ -11,6 +11,10 @@ pub enum Type {
     Decimal,
     Bool,
     String,
+    /// A closed enum represented as its declared type name.
+    Enum(String),
+    /// A logical ADT type; backend storage is chosen during physical lowering.
+    Adt(String),
 }
 
 impl Type {
@@ -26,12 +30,14 @@ impl Type {
     }
 
     /// Render the type as a SQL/DuckDB-friendly name for display/debugging.
-    pub fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Type::Int => "Int",
             Type::Decimal => "Decimal",
             Type::Bool => "Bool",
             Type::String => "String",
+            Type::Enum(name) => name,
+            Type::Adt(name) => name,
         }
     }
 }
@@ -48,6 +54,37 @@ pub struct Field {
     pub name: String,
     /// Scalar type of the field.
     pub ty: Type,
+}
+
+/// Backend-independent logical algebraic data type definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdtDefinition {
+    pub name: String,
+    pub variants: Vec<AdtVariant>,
+}
+
+/// One logical ADT variant and its named payload fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdtVariant {
+    pub name: String,
+    pub fields: Vec<Field>,
+}
+
+/// Mapping from one logical field to the columns in a physical schema.
+///
+/// Keeping this mapping explicit lets SQL generation and a backend optimizer
+/// refer to the same logical field without reconstructing physical names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhysicalFieldMapping {
+    pub logical_name: String,
+    pub columns: Vec<Field>,
+    pub representation: PhysicalRepresentation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhysicalRepresentation {
+    PortableFlattened,
+    BackendNative,
 }
 
 /// A scalar expression in a query plan.
@@ -67,6 +104,18 @@ pub enum Expr {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    /// A typed enum match, rendered as SQL `CASE`.
+    Case {
+        subject: Box<Expr>,
+        arms: Vec<CaseArm>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseArm {
+    pub variant: String,
+    pub fields: Vec<(String, String)>,
+    pub value: Expr,
 }
 
 /// Supported unary operators.
@@ -81,6 +130,7 @@ pub enum Literal {
     Int(i64),
     String(String),
     Bool(bool),
+    Enum { ty: String, variant: String },
 }
 
 /// Supported binary operators in the v0 IR.

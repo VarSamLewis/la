@@ -24,8 +24,8 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 | --- | --- | --- |
 | `let` | Immutable bindings | **Supported** for relation bindings |
 | `fn` | Functions and recursion | Planned |
-| `type` | Algebraic data types | **Partially supported**: record/schema declarations only |
-| `match` | Pattern matching and branching | Planned |
+| `type` | Algebraic data types | **Partially supported**: records, enum-only ADTs, and flattened payload ADTs |
+| `match` | Pattern matching and branching | **Partially supported**: exhaustive matches; direct payload-field bindings |
 | `if` | Conditional expressions | Planned |
 | `do` | Effect sequencing | Planned |
 | `|>` | Function application | **Supported** for relational pipeline steps |
@@ -37,8 +37,14 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 
 - A `type` declaration is a database row schema, not yet a general ADT.
 - There are no user-defined functions, modules, imports, effects, or recursion.
-- DuckDB is the only backend; the backend interface is intended for future
-  engines.
+- DuckDB is the only backend. Payload ADTs currently use flattened columns;
+  nested ADTs and DuckDB-native `STRUCT` optimization remain planned.
+- Logical ADT definitions, physical field mappings, portable flattening, and
+  a backend schema-optimization hook are implemented. Native DuckDB rewriting
+  is still planned.
+- ADT design decisions are recorded in [lowering.md](lowering.md): non-null
+  tags, required active payloads, inactive payloads null, deterministic
+  collision-checked names, and explicit opt-in for native representations.
 - Duplicate columns after a join must be qualified (`c.ID`, not `.ID`).
 - SQL output prioritizes correctness over optimal query formatting.
 
@@ -46,5 +52,6 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 
 - [Language syntax](syntax.md)
 - [Compiler IR](ir.md)
+- [La → SQL lowering](lowering.md)
 - [CLI commands](commands.md)
 - [Project direction](plan.md)

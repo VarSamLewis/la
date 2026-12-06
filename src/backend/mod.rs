@@ -9,6 +9,16 @@ use crate::ir;
 pub trait Backend {
     fn check_catalog(&self, plans: &[ir::Relation]) -> Result<(), String>;
     fn run(&self, sql: &str) -> Result<String, String>;
+
+    /// Let a backend replace the portable ADT layout with a native one when
+    /// explicitly configured and catalog-compatible. Backends default to the
+    /// canonical flattened representation.
+    fn optimize_adt_schema(
+        &self,
+        portable: &ir::PhysicalFieldMapping,
+    ) -> Result<ir::PhysicalFieldMapping, String> {
+        Ok(portable.clone())
+    }
 }
 
 #[cfg(feature = "duckdb-backend")]

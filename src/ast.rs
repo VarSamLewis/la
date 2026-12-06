@@ -25,7 +25,7 @@ pub enum Item {
     Expr(Expr),
 }
 
-/// A type declaration that defines a named row/schema shape.
+/// A type declaration defining either a row/schema shape or an enum ADT.
 ///
 /// Example:
 /// ```la
@@ -38,7 +38,23 @@ pub enum Item {
 pub struct TypeDecl {
     /// The declared type name, such as `Customer`.
     pub name: String,
-    /// The fields/columns that make up this row type.
+    /// The declared type body.
+    pub body: TypeDeclBody,
+}
+
+/// The supported v0.1 type declaration forms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeDeclBody {
+    /// A row/schema declaration: `{ FIELD: Type, ... }`.
+    Record(Vec<Field>),
+    /// An algebraic data type: `Pending | Card { last4: String }`.
+    Enum(Vec<VariantDecl>),
+}
+
+/// A single ADT variant, optionally carrying a named record payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariantDecl {
+    pub name: String,
     pub fields: Vec<Field>,
 }
 
@@ -137,6 +153,12 @@ pub enum Expr {
         right: Box<Expr>,
     },
 
+    /// Pattern-match an enum-only ADT value.
+    Match {
+        subject: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+
     /// A pipeline expression.
     ///
     /// Example:
@@ -170,6 +192,14 @@ pub enum Expr {
         /// Lambda body expression.
         body: Box<Expr>,
     },
+}
+
+/// One `Variant -> expression` branch in a match expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchArm {
+    pub variant: String,
+    pub fields: Vec<(String, String)>,
+    pub value: Expr,
 }
 
 /// Supported unary operators.

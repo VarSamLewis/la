@@ -10,6 +10,38 @@ Compile a simple `.la` file with declared schemas into DuckDB-executable SQL.
 
 La declares schemas. DuckDB can be used to validate/test the compiled query against real data.
 
+## Approved ADT syntax (planned)
+
+Enum-only ADTs and the payload form shown below are implemented for flattened
+table schemas and direct payload matching. See
+[`examples/payload_adt.la`](../examples/payload_adt.la) for a runnable query.
+
+See [`examples/payload_adt.la`](../examples/payload_adt.la) for a complete
+planned query example.
+
+```la
+type Payment =
+    Card { last4: String }
+    | BankTransfer { reference: String }
+
+let payment = Card { last4 = "1234" }
+
+match payment {
+    Card { last4 } -> last4,
+    BankTransfer { reference } -> reference
+}
+```
+
+Rules:
+
+- Variants may have zero payload fields (an enum case) or one named record
+  payload.
+- Constructor fields use `=`; pattern fields bind names without `=`.
+- A `match` must cover every variant exactly once unless a future wildcard
+  pattern is introduced.
+- Nested ADTs are allowed in payload fields and row schemas after their
+  flattened schema mapping is implemented.
+
 ## v0 example
 
 ### La source
@@ -54,6 +86,9 @@ GROUP BY c.CUSTOMER_ID;
 | Construct | Purpose | Example |
 | --- | --- | --- |
 | `type Name = { ... }` | Declare a row/schema type in La | `type Customer = { CUSTOMER_ID: Int, NAME: String }` |
+| `type Name = A \| B` | Declare an enum-only ADT | `type Status = Pending \| Completed` |
+| `type Name = A { ... } \| B { ... }` | Declare a payload ADT | `type Payment = Card { last4: String } \| Bank { reference: String }` |
+| `match value { ... }` | Exhaustively branch on an enum | `match .STATUS { Pending -> "open", Completed -> "done" }` |
 | `let name = ...` | Bind a relation/value to a name | `let customers = table<Customer>("CUSTOMER")` |
 | `table<T>("NAME")` | Reference a database table with a declared La schema | `table<Customer>("CUSTOMER")` |
 | `left_join(right, (l, r) -> ...)` | Left join with explicit left/right bindings | `left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)` |
@@ -73,10 +108,20 @@ GROUP BY c.CUSTOMER_ID;
 
 ## Notes
 
+- **Enum-only ADTs.** Enum variants are scalar values. An enum field may be
+  compared with a variant constructor: `filter(.STATUS == Completed)`. v0
+  lowers the constructor to a string value in DuckDB. Payload variants are not
+  implemented yet.
+- **Enum matches.** `match` accepts every variant of an enum exactly once and
+  all branches must have the same type. It lowers to SQL `CASE`.
+- **Payload construction as a scalar expression**, nested payload ADTs, and
+  backend-native `STRUCT` optimization are not yet implemented.
+- Physical schema nullability, naming, and native-representation selection
+  follow the design decisions in [lowering.md](lowering.md).
 - **Schemas are declared in La**. The compiler uses these declarations for type checking and SQL generation.
 - **DuckDB is the v0 validation target**. Compiled SQL should be executable by DuckDB against matching tables.
 - **Deferred query execution**. Query pipelines compile to SQL and execute only at explicit run/materialization boundaries.
 - **Ambiguity is explicit**. After joins, an unqualified column reference like `.CUSTOMER_ID` is rejected if both inputs provide that column; qualify it (for example, `c.CUSTOMER_ID`).
 - **Comments**. Line comments begin with `//` and may appear wherever whitespace is allowed.
 - **SQL emission is intentionally simple**. Some composed queries emit nested subqueries; correctness is prioritized over SQL prettiness for now.
-- **Still deferred**. ADTs, pattern matching, row polymorphism, modules/imports, general user-defined functions, and non-DuckDB backends.
+- **Still deferred**. Payload ADTs, pattern matching, row polymorphism, modules/imports, general user-defined functions, and non-DuckDB backends.

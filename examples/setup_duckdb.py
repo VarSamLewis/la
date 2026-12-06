@@ -39,6 +39,18 @@ INSERT INTO SALES (SALE_ID, CUSTOMER_ID, AMOUNT) VALUES
     (3, 2, 5.00),
     (4, 3, 7.50),
     (5, 3, 12.50);
+
+-- Portable flattened representation of examples/payload_adt.la.
+CREATE TABLE INVOICES (
+    ID INTEGER,
+    PAYMENT_TAG VARCHAR,
+    PAYMENT_CARD_LAST4 VARCHAR,
+    PAYMENT_BANK_TRANSFER_REFERENCE VARCHAR
+);
+
+INSERT INTO INVOICES VALUES
+    (1, 'Card', '1234', NULL),
+    (2, 'BankTransfer', NULL, 'wire-789');
 """
 
 
@@ -77,7 +89,7 @@ def main() -> int:
 
     # Print a small confirmation and sample rows.
     print(f"created {db_path}")
-    for table in ("CUSTOMER", "SALES"):
+    for table in ("CUSTOMER", "SALES", "INVOICES"):
         print(f"\n{table}:")
         show = subprocess.run(
             ["duckdb", str(db_path), "-c", f"SELECT * FROM {table} ORDER BY 1;"],

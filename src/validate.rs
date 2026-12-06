@@ -266,6 +266,29 @@ fn validate_expr(expr: &ir::Expr, scope: &[ir::Field]) -> Result<(), String> {
             }
             Ok(())
         }
+        ir::Expr::Case { subject, arms } => {
+            validate_expr(subject, scope)?;
+            if arms.is_empty() {
+                return Err("match requires at least one arm".to_string());
+            }
+            let subject_ty = infer_expr_type(subject, scope)?;
+            if !matches!(subject_ty, ir::Type::Enum(_)) {
+                return Err("match subject must have an enum type".to_string());
+            }
+            let mut result_ty: Option<ir::Type> = None;
+            for arm in arms {
+                validate_expr(&arm.value, scope)?;
+                let ty = infer_expr_type(&arm.value, scope)?;
+                if let Some(expected) = &result_ty {
+                    if expected != &ty {
+                        return Err("match arms must return the same type".to_string());
+                    }
+                } else {
+                    result_ty = Some(ty);
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -338,6 +361,7 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             ir::Literal::Int(_) => ir::Type::Int,
             ir::Literal::String(_) => ir::Type::String,
             ir::Literal::Bool(_) => ir::Type::Bool,
+            ir::Literal::Enum { ty, .. } => ir::Type::Enum(ty.clone()),
         }),
         ir::Expr::Call { function, args } => match function.as_str() {
             "avg" => {
@@ -392,5 +416,9 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
                 }
             }
         }),
+        ir::Expr::Case { arms, .. } => arms
+            .first()
+            .map(|arm| infer_expr_type(&arm.value, scope))
+            .unwrap_or_else(|| Err("match requires at least one arm".to_string())),
     }
 }

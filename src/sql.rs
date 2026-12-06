@@ -480,6 +480,7 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
                     "FALSE".to_string()
                 }
             }
+            ir::Literal::Enum { variant, .. } => format!("'{}'", variant.replace('\'', "''")),
             ir::Literal::String(s) => format!("'{}'", s.replace('\'', "''")),
         }),
         ir::Expr::Call { function, args } => {
@@ -515,6 +516,19 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
                 ir::BinaryOp::Div => "/",
             };
             Ok(format!("({left} {op} {right})"))
+        }
+        ir::Expr::Case { subject, arms } => {
+            let subject = render_expr(subject)?;
+            let mut sql = format!("CASE {subject}");
+            for arm in arms {
+                sql.push_str(&format!(
+                    " WHEN '{}' THEN {}",
+                    arm.variant.replace('\'', "''"),
+                    render_expr(&arm.value)?
+                ));
+            }
+            sql.push_str(" END");
+            Ok(sql)
         }
     }
 }

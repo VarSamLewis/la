@@ -4,6 +4,7 @@
 
 > **Implementation status:** this document describes the direction of La. See
 > [status.md](status.md) for the v0.0.1 feature set.
+> The backend mapping contract is in [lowering.md](lowering.md).
 
 La aims to bring the desirable features of modern functional programming languages to relational computation, without inheriting the complexity of a general-purpose programming language.
 

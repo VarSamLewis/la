@@ -1,0 +1,21 @@
+-- Payload ADT table schema using the portable flattened column representation.
+
+type Payment =
+    Card { last4: String }
+    | BankTransfer { reference: String }
+
+type Invoice = {
+    ID: Int,
+    PAYMENT: Payment
+}
+
+let invoices = table<Invoice>("INVOICES")
+
+invoices
+    |> select {
+        ID = .ID,
+        PAYMENT_REFERENCE = match .PAYMENT {
+            Card { last4 } -> last4,
+            BankTransfer { reference } -> reference
+        }
+    }

@@ -9,28 +9,89 @@ use std::collections::HashMap;
 use crate::ast;
 use crate::ir;
 
+#[derive(Clone)]
+struct VariantInfo {
+    enum_name: String,
+    fields: Vec<ir::Field>,
+}
+
 /// Lower a parsed file into one or more relational queries.
 ///
 /// Top-level expressions produce output queries in source order. Type declarations
 /// and let bindings contribute to the environment but do not produce outputs.
 pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     let mut types: HashMap<String, Vec<ir::Field>> = HashMap::new();
+    let mut enums: HashMap<String, Vec<String>> = HashMap::new();
+    let mut variants: HashMap<String, VariantInfo> = HashMap::new();
     let mut bindings: HashMap<String, ir::Relation> = HashMap::new();
     let mut plans = Vec::new();
     let mut alias_counter = 0usize;
 
     for item in &file.items {
         match item {
-            ast::Item::TypeDecl(decl) => {
-                let schema = lower_type_decl(decl)?;
-                types.insert(decl.name.clone(), schema);
-            }
+            ast::Item::TypeDecl(decl) => match &decl.body {
+                ast::TypeDeclBody::Record(_) => {
+                    let schema = lower_type_decl(decl, &enums, &variants)?;
+                    types.insert(decl.name.clone(), schema);
+                }
+                ast::TypeDeclBody::Enum(declared_variants) => {
+                    if declared_variants.is_empty() {
+                        return Err(format!(
+                            "enum `{}` must declare at least one variant",
+                            decl.name
+                        ));
+                    }
+                    let names = declared_variants
+                        .iter()
+                        .map(|variant| variant.name.clone())
+                        .collect::<Vec<_>>();
+                    for variant in declared_variants {
+                        if variants.contains_key(&variant.name) {
+                            return Err(format!(
+                                "enum variant `{}` is declared more than once",
+                                variant.name
+                            ));
+                        }
+                        let mut payload = Vec::new();
+                        for field in &variant.fields {
+                            let ty = ir::Type::from_name(&field.ty.name)
+                                .or_else(|| {
+                                    enums
+                                        .contains_key(&field.ty.name)
+                                        .then(|| ir::Type::Adt(field.ty.name.clone()))
+                                })
+                                .ok_or_else(|| {
+                                    format!("unknown payload type `{}`", field.ty.name)
+                                })?;
+                            payload.push(ir::Field {
+                                relation: String::new(),
+                                name: field.name.clone(),
+                                ty,
+                            });
+                        }
+                        variants.insert(
+                            variant.name.clone(),
+                            VariantInfo {
+                                enum_name: decl.name.clone(),
+                                fields: payload,
+                            },
+                        );
+                    }
+                    enums.insert(decl.name.clone(), names);
+                }
+            },
             ast::Item::Let(binding) => {
-                let rel = lower_expr(&binding.value, &types, &bindings, &mut alias_counter)?;
+                let rel = lower_expr(
+                    &binding.value,
+                    &types,
+                    &bindings,
+                    &variants,
+                    &mut alias_counter,
+                )?;
                 bindings.insert(binding.name.clone(), rel);
             }
             ast::Item::Expr(expr) => {
-                let rel = lower_expr(expr, &types, &bindings, &mut alias_counter)?;
+                let rel = lower_expr(expr, &types, &bindings, &variants, &mut alias_counter)?;
                 plans.push(rel);
             }
         }
@@ -47,9 +108,42 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
 ///
 /// The `relation` field on each IR field is left empty here; it gets filled in
 /// when a scan is created with a concrete alias.
-fn lower_type_decl(decl: &ast::TypeDecl) -> Result<Vec<ir::Field>, String> {
+fn lower_type_decl(
+    decl: &ast::TypeDecl,
+    enums: &HashMap<String, Vec<String>>,
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<Vec<ir::Field>, String> {
     let mut fields = Vec::new();
-    for field in &decl.fields {
+    let ast::TypeDeclBody::Record(declared_fields) = &decl.body else {
+        return Err(format!(
+            "enum `{}` cannot be used as a table schema",
+            decl.name
+        ));
+    };
+    for field in declared_fields {
+        if let Some(enum_variants) = enums.get(&field.ty.name) {
+            let make_definition = |name: &str, names: &[String]| ir::AdtDefinition {
+                name: name.to_string(),
+                variants: names
+                    .iter()
+                    .filter_map(|variant_name| {
+                        variants.get(variant_name).map(|info| ir::AdtVariant {
+                            name: variant_name.clone(),
+                            fields: info.fields.clone(),
+                        })
+                    })
+                    .collect(),
+            };
+            let definitions = enums
+                .iter()
+                .map(|(name, names)| make_definition(name, names))
+                .collect::<Vec<_>>();
+            let definition = make_definition(&field.ty.name, enum_variants);
+            let mapping =
+                crate::physical::flatten_adt_field("", &field.name, &definition, &definitions)?;
+            fields.extend(mapping.columns);
+            continue;
+        }
         let ty = ir::Type::from_name(&field.ty.name)
             .ok_or_else(|| format!("unknown type `{}` in type `{}`", field.ty.name, decl.name))?;
         fields.push(ir::Field {
@@ -58,6 +152,7 @@ fn lower_type_decl(decl: &ast::TypeDecl) -> Result<Vec<ir::Field>, String> {
             ty,
         });
     }
+    crate::physical::validate_unique_physical_names(&fields)?;
     Ok(fields)
 }
 
@@ -66,6 +161,7 @@ fn lower_expr(
     expr: &ast::Expr,
     types: &HashMap<String, Vec<ir::Field>>,
     bindings: &HashMap<String, ir::Relation>,
+    variants: &HashMap<String, VariantInfo>,
     alias_counter: &mut usize,
 ) -> Result<ir::Relation, String> {
     match expr {
@@ -75,9 +171,9 @@ fn lower_expr(
             .ok_or_else(|| format!("unknown binding `{name}`")),
         ast::Expr::Table { ty, name } => lower_table(ty, name, types, alias_counter),
         ast::Expr::Pipeline { head, steps } => {
-            let mut rel = lower_expr(head, types, bindings, alias_counter)?;
+            let mut rel = lower_expr(head, types, bindings, variants, alias_counter)?;
             for step in steps {
-                rel = lower_step(rel, step, types, bindings, alias_counter)?;
+                rel = lower_step(rel, step, types, bindings, variants, alias_counter)?;
             }
             Ok(rel)
         }
@@ -123,6 +219,7 @@ fn lower_step(
     step: &ast::PipelineStep,
     types: &HashMap<String, Vec<ir::Field>>,
     bindings: &HashMap<String, ir::Relation>,
+    variants: &HashMap<String, VariantInfo>,
     alias_counter: &mut usize,
 ) -> Result<ir::Relation, String> {
     match step.name.as_str() {
@@ -131,6 +228,7 @@ fn lower_step(
             step,
             types,
             bindings,
+            variants,
             alias_counter,
             ir::JoinKind::Left,
         ),
@@ -139,14 +237,15 @@ fn lower_step(
             step,
             types,
             bindings,
+            variants,
             alias_counter,
             ir::JoinKind::Inner,
         ),
-        "group_by" => lower_group_by(input, step),
-        "aggregate" => lower_aggregate(input, step),
-        "filter" | "where" | "having" => lower_filter(input, step),
-        "select" | "project" => lower_select(input, step),
-        "order_by" | "sort" => lower_sort(input, step),
+        "group_by" => lower_group_by(input, step, variants),
+        "aggregate" => lower_aggregate(input, step, variants),
+        "filter" | "where" | "having" => lower_filter(input, step, variants),
+        "select" | "project" => lower_select(input, step, variants),
+        "order_by" | "sort" => lower_sort(input, step, variants),
         "limit" => lower_limit(input, step),
         "distinct" => lower_distinct(input, step),
         other => Err(format!("unknown pipeline step `{other}`")),
@@ -159,6 +258,7 @@ fn lower_join(
     step: &ast::PipelineStep,
     types: &HashMap<String, Vec<ir::Field>>,
     bindings: &HashMap<String, ir::Relation>,
+    variants: &HashMap<String, VariantInfo>,
     alias_counter: &mut usize,
     kind: ir::JoinKind,
 ) -> Result<ir::Relation, String> {
@@ -169,7 +269,7 @@ fn lower_join(
         ));
     }
 
-    let right = lower_expr(&step.args[0], types, bindings, alias_counter)?;
+    let right = lower_expr(&step.args[0], types, bindings, variants, alias_counter)?;
 
     let ast::Expr::Lambda { params, body } = &step.args[1] else {
         return Err(format!("{} second argument must be a lambda", step.name));
@@ -190,7 +290,7 @@ fn lower_join(
     scope.extend(left.schema().iter().cloned());
     scope.extend(right.schema().iter().cloned());
 
-    let condition = lower_scalar_expr(body, &scope)?;
+    let condition = lower_scalar_expr(body, &scope, variants)?;
 
     let mut schema = Vec::new();
     schema.extend(left.schema().iter().cloned());
@@ -217,7 +317,11 @@ fn lower_join(
 /// aggregates and empty schema placeholder is treated as "pending group keys".
 /// Instead of that hack, we lower group_by into an Aggregate that carries keys
 /// and placeholder schema; aggregate step will fill it.
-fn lower_group_by(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+fn lower_group_by(
+    input: ir::Relation,
+    step: &ast::PipelineStep,
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<ir::Relation, String> {
     if step.args.is_empty() {
         return Err("group_by expects at least one argument".to_string());
     }
@@ -225,7 +329,7 @@ fn lower_group_by(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::R
     let scope = input.schema().to_vec();
     let mut keys = Vec::new();
     for arg in &step.args {
-        let expr = lower_scalar_expr(arg, &scope)?;
+        let expr = lower_scalar_expr(arg, &scope, variants)?;
         let name = infer_expr_name(arg, &expr);
         keys.push(ir::NamedExpr { name, expr });
     }
@@ -242,7 +346,11 @@ fn lower_group_by(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::R
 }
 
 /// Lower an `aggregate { NAME = expr, ... }` step.
-fn lower_aggregate(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+fn lower_aggregate(
+    input: ir::Relation,
+    step: &ast::PipelineStep,
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<ir::Relation, String> {
     if step.args.len() != 1 {
         return Err("aggregate expects 1 argument: aggregate body".to_string());
     }
@@ -271,7 +379,7 @@ fn lower_aggregate(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::
     let scope = source.schema().to_vec();
     let mut aggregates = Vec::new();
     for field in fields {
-        let expr = lower_scalar_expr(&field.expr, &scope)?;
+        let expr = lower_scalar_expr(&field.expr, &scope, variants)?;
         aggregates.push(ir::NamedExpr {
             name: field.name.clone(),
             expr,
@@ -311,7 +419,11 @@ fn lower_aggregate(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::
 }
 
 /// Lower a `filter(predicate)` step.
-fn lower_filter(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+fn lower_filter(
+    input: ir::Relation,
+    step: &ast::PipelineStep,
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<ir::Relation, String> {
     if step.args.len() != 1 {
         return Err("filter expects 1 argument: predicate expression".to_string());
     }
@@ -323,9 +435,9 @@ fn lower_filter(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Rel
             }
             // Simple case: lambda param is just a name; we lower body in current scope.
             // For v0, ignore param renaming and resolve against input schema.
-            lower_scalar_expr(body, &scope)?
+            lower_scalar_expr(body, &scope, variants)?
         }
-        other => lower_scalar_expr(other, &scope)?,
+        other => lower_scalar_expr(other, &scope, variants)?,
     };
     let schema = input.schema().to_vec();
     Ok(ir::Relation::Filter {
@@ -340,7 +452,11 @@ fn lower_filter(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Rel
 /// Supports:
 /// - `select(.COL, .OTHER)`
 /// - `select { OUT = expr, ... }` (aggregate-body-like syntax)
-fn lower_select(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+fn lower_select(
+    input: ir::Relation,
+    step: &ast::PipelineStep,
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<ir::Relation, String> {
     if step.args.is_empty() {
         return Err("select expects at least one argument".to_string());
     }
@@ -352,7 +468,7 @@ fn lower_select(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Rel
             let mut columns = Vec::new();
             let mut schema = Vec::new();
             for field in fields {
-                let expr = lower_scalar_expr(&field.expr, &scope)?;
+                let expr = lower_scalar_expr(&field.expr, &scope, variants)?;
                 let ty = infer_expr_type(&expr, &scope)?;
                 schema.push(ir::Field {
                     relation: "sel".to_string(),
@@ -380,7 +496,7 @@ fn lower_select(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Rel
     let mut columns = Vec::new();
     let mut schema = Vec::new();
     for arg in &step.args {
-        let expr = lower_scalar_expr(arg, &scope)?;
+        let expr = lower_scalar_expr(arg, &scope, variants)?;
         let name = infer_expr_name(arg, &expr);
         let ty = infer_expr_type(&expr, &scope)?;
         schema.push(ir::Field {
@@ -404,7 +520,11 @@ fn lower_select(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Rel
 /// Lower an `order_by(...)` / `sort(...)` step.
 ///
 /// Supports `order_by(.COL)` and `order_by(desc(.COL), asc(.COL))`.
-fn lower_sort(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+fn lower_sort(
+    input: ir::Relation,
+    step: &ast::PipelineStep,
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<ir::Relation, String> {
     if step.args.is_empty() {
         return Err("order_by expects at least one argument".to_string());
     }
@@ -425,7 +545,7 @@ fn lower_sort(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relat
             }
             other => (other, ir::SortDirection::Asc),
         };
-        let expr = lower_scalar_expr(expr_ast, &scope)?;
+        let expr = lower_scalar_expr(expr_ast, &scope, variants)?;
         keys.push(ir::SortKey { expr, direction });
     }
     let schema = input.schema().to_vec();
@@ -468,7 +588,11 @@ fn lower_distinct(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::R
 /// Lower a scalar AST expression into an IR expression.
 ///
 /// `scope` is the set of fields visible in the current relational context.
-fn lower_scalar_expr(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, String> {
+fn lower_scalar_expr(
+    expr: &ast::Expr,
+    scope: &[ir::Field],
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<ir::Expr, String> {
     match expr {
         ast::Expr::ColumnRef(name) => resolve_unqualified_column(name, scope),
         ast::Expr::QualifiedColumn { relation, name } => {
@@ -477,6 +601,16 @@ fn lower_scalar_expr(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, 
                 .iter()
                 .any(|f| f.relation == *relation && f.name == *name);
             if !exists {
+                let tag_name = format!("{name}_TAG");
+                if scope
+                    .iter()
+                    .any(|f| f.relation == *relation && f.name == tag_name)
+                {
+                    return Ok(ir::Expr::Column {
+                        relation: relation.clone(),
+                        name: tag_name,
+                    });
+                }
                 return Err(format!("unknown column `{relation}.{name}`"));
             }
             Ok(ir::Expr::Column {
@@ -487,7 +621,7 @@ fn lower_scalar_expr(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, 
         ast::Expr::Call { name, args } => {
             let mut lowered_args = Vec::new();
             for arg in args {
-                lowered_args.push(lower_scalar_expr(arg, scope)?);
+                lowered_args.push(lower_scalar_expr(arg, scope, variants)?);
             }
             Ok(ir::Expr::Call {
                 function: name.clone(),
@@ -495,7 +629,7 @@ fn lower_scalar_expr(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, 
             })
         }
         ast::Expr::Unary { op, expr } => {
-            let expr = lower_scalar_expr(expr, scope)?;
+            let expr = lower_scalar_expr(expr, scope, variants)?;
             let op = match op {
                 ast::UnaryOp::Not => ir::UnaryOp::Not,
             };
@@ -507,9 +641,18 @@ fn lower_scalar_expr(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, 
         ast::Expr::Int(v) => Ok(ir::Expr::Literal(ir::Literal::Int(*v))),
         ast::Expr::String(s) => Ok(ir::Expr::Literal(ir::Literal::String(s.clone()))),
         ast::Expr::Bool(v) => Ok(ir::Expr::Literal(ir::Literal::Bool(*v))),
+        ast::Expr::Ident(variant) => {
+            let info = variants
+                .get(variant)
+                .ok_or_else(|| format!("unknown enum variant `{variant}`"))?;
+            Ok(ir::Expr::Literal(ir::Literal::Enum {
+                ty: info.enum_name.clone(),
+                variant: variant.clone(),
+            }))
+        }
         ast::Expr::Binary { left, op, right } => {
-            let left = lower_scalar_expr(left, scope)?;
-            let right = lower_scalar_expr(right, scope)?;
+            let left = lower_scalar_expr(left, scope, variants)?;
+            let right = lower_scalar_expr(right, scope, variants)?;
             let op = match op {
                 ast::BinaryOp::Eq => ir::BinaryOp::Eq,
                 ast::BinaryOp::NotEq => ir::BinaryOp::NotEq,
@@ -530,10 +673,173 @@ fn lower_scalar_expr(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, 
                 right: Box::new(right),
             })
         }
+        ast::Expr::Match { subject, arms } => {
+            let subject = lower_adt_tag(subject, scope)?;
+            let ir::Type::Enum(enum_ty) = infer_expr_type(&subject, scope)? else {
+                return Err("match subject must have an enum type".to_string());
+            };
+            let expected: std::collections::HashSet<&str> = variants
+                .iter()
+                .filter_map(|(variant, info)| {
+                    (info.enum_name == enum_ty).then_some(variant.as_str())
+                })
+                .collect();
+            let mut seen = std::collections::HashSet::new();
+            let mut lowered_arms = Vec::new();
+            let mut result_ty: Option<ir::Type> = None;
+            for arm in arms {
+                let Some(info) = variants
+                    .get(&arm.variant)
+                    .filter(|info| info.enum_name == enum_ty)
+                else {
+                    return Err(format!(
+                        "`{}` is not a variant of enum `{enum_ty}`",
+                        arm.variant
+                    ));
+                };
+                if !seen.insert(arm.variant.as_str()) {
+                    return Err(format!("duplicate match arm `{}`", arm.variant));
+                }
+                let mut bound_value = None;
+                for (payload_name, binding_name) in &arm.fields {
+                    let _payload = info
+                        .fields
+                        .iter()
+                        .find(|field| field.name == *payload_name)
+                        .ok_or_else(|| {
+                            format!(
+                                "variant `{}` has no payload field `{payload_name}`",
+                                arm.variant
+                            )
+                        })?;
+                    let tag_column = match &subject {
+                        ir::Expr::Column { relation, name } => {
+                            (relation.clone(), name.trim_end_matches("_TAG").to_string())
+                        }
+                        _ => {
+                            return Err(
+                                "payload match currently requires a column reference".to_string()
+                            );
+                        }
+                    };
+                    if let ast::Expr::Ident(name) = &arm.value {
+                        if name == binding_name {
+                            bound_value = Some(ir::Expr::Column {
+                                relation: tag_column.0,
+                                name: format!(
+                                    "{}_{}_{}",
+                                    tag_column.1,
+                                    upper_snake(&arm.variant),
+                                    upper_snake(payload_name)
+                                ),
+                            });
+                        }
+                    }
+                }
+                let value = match bound_value {
+                    Some(value) => value,
+                    None => lower_scalar_expr(&arm.value, scope, variants)?,
+                };
+                let ty = if let Some(field) = info.fields.iter().find(|field| arm.fields.iter().any(|(_, binding)| binding == &field.name) && matches!(&arm.value, ast::Expr::Ident(name) if arm.fields.iter().any(|(_, binding)| binding == name))) {
+                    field.ty.clone()
+                } else {
+                    infer_expr_type(&value, scope)?
+                };
+                if let Some(expected_ty) = &result_ty {
+                    if expected_ty != &ty {
+                        return Err(format!(
+                            "match arms must return the same type, got {} and {}",
+                            expected_ty.as_str(),
+                            ty.as_str()
+                        ));
+                    }
+                } else {
+                    result_ty = Some(ty);
+                }
+                lowered_arms.push(ir::CaseArm {
+                    variant: arm.variant.clone(),
+                    fields: arm.fields.clone(),
+                    value,
+                });
+            }
+            let missing = expected.difference(&seen).copied().collect::<Vec<_>>();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "non-exhaustive match on `{enum_ty}`; missing: {}",
+                    missing.join(", ")
+                ));
+            }
+            Ok(ir::Expr::Case {
+                subject: Box::new(subject),
+                arms: lowered_arms,
+            })
+        }
         other => Err(format!(
             "unsupported scalar expression in v0 lowering: {other:?}"
         )),
     }
+}
+
+fn lower_adt_tag(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, String> {
+    let name = match expr {
+        ast::Expr::ColumnRef(name) => name.clone(),
+        ast::Expr::QualifiedColumn { relation, name } => {
+            if scope
+                .iter()
+                .any(|field| field.relation == *relation && field.name == *name)
+            {
+                return Ok(ir::Expr::Column {
+                    relation: relation.clone(),
+                    name: name.clone(),
+                });
+            }
+            let tag = format!("{name}_TAG");
+            return scope
+                .iter()
+                .find(|field| field.relation == *relation && field.name == tag)
+                .map(|field| ir::Expr::Column {
+                    relation: relation.clone(),
+                    name: field.name.clone(),
+                })
+                .ok_or_else(|| format!("unknown ADT column `{relation}.{name}`"));
+        }
+        _ => return Err("match subject must be an enum or ADT column".to_string()),
+    };
+    if let Some(field) = scope.iter().find(|field| field.name == name) {
+        return Ok(ir::Expr::Column {
+            relation: field.relation.clone(),
+            name: field.name.clone(),
+        });
+    }
+    let tag = format!("{name}_TAG");
+    scope
+        .iter()
+        .find(|field| field.name == tag)
+        .map(|field| ir::Expr::Column {
+            relation: field.relation.clone(),
+            name: field.name.clone(),
+        })
+        .ok_or_else(|| format!("unknown ADT column `.{name}`"))
+}
+
+fn upper_snake(name: &str) -> String {
+    let mut result = String::new();
+    let chars = name.chars().collect::<Vec<_>>();
+    for (index, ch) in chars.iter().enumerate() {
+        if ch.is_ascii_uppercase()
+            && index > 0
+            && (chars[index - 1].is_ascii_lowercase()
+                || (chars[index - 1].is_ascii_uppercase()
+                    && chars
+                        .get(index + 1)
+                        .is_some_and(|next| next.is_ascii_lowercase())))
+            && !result.ends_with('_')
+        {
+            result.push('_');
+        }
+        result.push(ch.to_ascii_uppercase());
+    }
+    result
 }
 
 /// Resolve an unqualified column reference like `.CUSTOMER_ID`.
@@ -542,7 +848,17 @@ fn lower_scalar_expr(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, 
 fn resolve_unqualified_column(name: &str, scope: &[ir::Field]) -> Result<ir::Expr, String> {
     let matches: Vec<&ir::Field> = scope.iter().filter(|f| f.name == name).collect();
     match matches.as_slice() {
-        [] => Err(format!("unknown column `{name}`")),
+        [] => {
+            let tag_name = format!("{name}_TAG");
+            scope
+                .iter()
+                .find(|field| field.name == tag_name)
+                .map(|field| ir::Expr::Column {
+                    relation: field.relation.clone(),
+                    name: field.name.clone(),
+                })
+                .ok_or_else(|| format!("unknown column `{name}`"))
+        }
         [field] => Ok(ir::Expr::Column {
             relation: field.relation.clone(),
             name: field.name.clone(),
@@ -592,6 +908,7 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             ir::Literal::Int(_) => ir::Type::Int,
             ir::Literal::String(_) => ir::Type::String,
             ir::Literal::Bool(_) => ir::Type::Bool,
+            ir::Literal::Enum { ty, .. } => ir::Type::Enum(ty.clone()),
         }),
         ir::Expr::Call { function, args } => {
             // v0 type rules for built-in aggregates/functions.
@@ -633,6 +950,10 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
                 ir::Type::Decimal
             }
         }),
+        ir::Expr::Case { arms, .. } => arms
+            .first()
+            .map(|arm| infer_expr_type(&arm.value, scope))
+            .unwrap_or_else(|| Err("match requires at least one arm".to_string())),
     }
 }
 
@@ -728,5 +1049,75 @@ sales
         let plans = lower_file(&ast).expect("lower");
         assert_eq!(plans.len(), 1);
         assert!(matches!(plans[0], ir::Relation::Limit { .. }));
+    }
+
+    #[test]
+    fn lowers_enum_constructor_as_a_typed_sql_literal() {
+        let input = r#"
+type Status = Pending | Completed | Cancelled
+
+type Task = {
+    ID: Int,
+    STATUS: Status
+}
+
+let tasks = table<Task>("TASKS")
+
+tasks
+|> filter(.STATUS == Completed)
+"#;
+        let ast = parse_file(input).expect("parse");
+        let plans = lower_file(&ast).expect("lower");
+        let ir::Relation::Filter {
+            predicate, schema, ..
+        } = &plans[0]
+        else {
+            panic!("expected filter plan");
+        };
+        assert_eq!(schema[1].name, "STATUS_TAG");
+        assert_eq!(schema[1].ty, ir::Type::Enum("Status".to_string()));
+        assert!(matches!(
+            predicate,
+            ir::Expr::Binary { right, .. }
+                if matches!(right.as_ref(), ir::Expr::Literal(ir::Literal::Enum { ty, variant }) if ty == "Status" && variant == "Completed")
+        ));
+    }
+
+    #[test]
+    fn lowers_exhaustive_enum_match_to_case() {
+        let input = r#"
+type Status = Pending | Completed
+
+type Task = {
+    STATUS: Status
+}
+
+let tasks = table<Task>("TASKS")
+
+tasks
+|> select {
+    LABEL = match .STATUS {
+        Pending -> "open",
+        Completed -> "done"
+    }
+}
+"#;
+        let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
+        let sql = crate::sql::emit_sql(&plans[0]).expect("sql");
+        assert!(sql.contains(
+            "CASE t0.STATUS_TAG WHEN 'Pending' THEN 'open' WHEN 'Completed' THEN 'done' END AS LABEL"
+        ));
+    }
+
+    #[test]
+    fn rejects_non_exhaustive_enum_match() {
+        let input = r#"
+type Status = Pending | Completed
+type Task = { STATUS: Status }
+let tasks = table<Task>("TASKS")
+tasks |> filter(match .STATUS { Pending -> true })
+"#;
+        let err = lower_file(&parse_file(input).expect("parse")).expect_err("must reject match");
+        assert!(err.contains("non-exhaustive match"));
     }
 }

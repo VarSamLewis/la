@@ -16,7 +16,8 @@ use winnow::prelude::*;
 use winnow::token::{literal, one_of, take_while};
 
 use crate::ast::{
-    AggregateField, BinaryOp, Expr, Field, File, Item, LetBinding, PipelineStep, TypeDecl, TypeRef,
+    AggregateField, BinaryOp, Expr, Field, File, Item, LetBinding, MatchArm, PipelineStep,
+    TypeDecl, TypeDeclBody, TypeRef, VariantDecl,
 };
 
 /// Parse a complete La source file into an AST.
@@ -128,14 +129,35 @@ fn type_decl(input: &mut &str) -> ModalResult<TypeDecl> {
     // Equals sign separates the name from the body.
     let _ = '='.parse_next(input)?;
     let _ = ws.parse_next(input)?;
-    // Parse `{ field, field, ... }` allowing optional trailing comma.
-    let fields = delimited(
-        ('{', ws),
-        separated(0.., field, (ws, ',', ws)),
-        (ws, opt(','), ws, '}'),
-    )
-    .parse_next(input)?;
-    Ok(TypeDecl { name, fields })
+    let body = if input.trim_start().starts_with('{') {
+        TypeDeclBody::Record(
+            delimited(
+                ('{', ws),
+                separated(0.., field, (ws, ',', ws)),
+                (ws, opt(','), ws, '}'),
+            )
+            .parse_next(input)?,
+        )
+    } else {
+        TypeDeclBody::Enum(separated(1.., variant_decl, (ws, '|', ws)).parse_next(input)?)
+    };
+    Ok(TypeDecl { name, body })
+}
+
+fn variant_decl(input: &mut &str) -> ModalResult<VariantDecl> {
+    let name = ident.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let fields = if input.starts_with('{') {
+        delimited(
+            ('{', ws),
+            separated(0.., field, (ws, ',', ws)),
+            (ws, opt(','), ws, '}'),
+        )
+        .parse_next(input)?
+    } else {
+        Vec::new()
+    };
+    Ok(VariantDecl { name, fields })
 }
 
 /// Parse a single field in a type declaration body.
@@ -444,16 +466,71 @@ fn cmp_op(input: &mut &str) -> ModalResult<BinaryOp> {
 /// and column refs starting with `.` must be recognized as column refs.
 fn primary_expr(input: &mut &str) -> ModalResult<Expr> {
     alt((
-        column_ref,
-        table_expr,
-        bool_lit,
-        call_expr,
-        qualified_or_ident,
-        string_lit,
-        int_lit,
-        paren_expr,
+        alt((match_expr, column_ref, table_expr, bool_lit)),
+        alt((
+            call_expr,
+            qualified_or_ident,
+            string_lit,
+            int_lit,
+            paren_expr,
+        )),
     ))
     .parse_next(input)
+}
+
+/// Parse `match value { Variant -> expression, ... }`.
+fn match_expr(input: &mut &str) -> ModalResult<Expr> {
+    let _ = keyword_boundary(input, "match")?;
+    let _ = ws1.parse_next(input)?;
+    let subject = expr.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let arms = delimited(
+        ('{', ws),
+        separated(1.., match_arm, (ws, ',', ws)),
+        (ws, opt(','), ws, '}'),
+    )
+    .parse_next(input)?;
+    Ok(Expr::Match {
+        subject: Box::new(subject),
+        arms,
+    })
+}
+
+fn match_arm(input: &mut &str) -> ModalResult<MatchArm> {
+    let variant = ident.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let fields = if input.starts_with('{') {
+        delimited(
+            ('{', ws),
+            separated(0.., match_pattern_field, (ws, ',', ws)),
+            (ws, opt(','), ws, '}'),
+        )
+        .parse_next(input)?
+    } else {
+        Vec::new()
+    };
+    let _ = ws.parse_next(input)?;
+    let _ = "->".parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let value = expr.parse_next(input)?;
+    Ok(MatchArm {
+        variant,
+        fields,
+        value,
+    })
+}
+
+fn match_pattern_field(input: &mut &str) -> ModalResult<(String, String)> {
+    let field = ident.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let binding = if input.starts_with(':') {
+        let _ = ':'.parse_next(input)?;
+        let _ = ws.parse_next(input)?;
+        ident.parse_next(input)?
+    } else {
+        field.clone()
+    };
+    Ok((field, binding))
 }
 
 /// Parse a boolean literal.
@@ -571,7 +648,12 @@ fn ident(input: &mut &str) -> ModalResult<String> {
         take_while(0.., |c: char| c.is_ascii_alphanumeric() || c == '_'),
     )
         .take()
-        .verify(|s: &str| !matches!(s, "let" | "type" | "true" | "false" | "and" | "or" | "not"))
+        .verify(|s: &str| {
+            !matches!(
+                s,
+                "let" | "type" | "match" | "true" | "false" | "and" | "or" | "not"
+            )
+        })
         .map(|s: &str| s.to_string())
         .parse_next(input)
 }

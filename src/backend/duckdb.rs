@@ -218,5 +218,7 @@ fn types_compatible(la_ty: &ir::Type, duckdb_ty: &str) -> bool {
             .any(|kind| db.contains(kind)),
         ir::Type::Bool => db.contains("BOOL"),
         ir::Type::String => db.contains("CHAR") || db.contains("TEXT") || db.contains("STRING"),
+        ir::Type::Enum(_) => db.contains("CHAR") || db.contains("TEXT") || db.contains("STRING"),
+        ir::Type::Adt(_) => false,
     }
 }

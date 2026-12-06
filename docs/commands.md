@@ -55,6 +55,13 @@ For a single command from outside the shell:
 nix develop -c target/debug/la run examples/v0.la examples/v0.duckdb
 ```
 
+Run the payload-ADT example against the flattened sample schema with:
+
+```bash
+nix develop -c python3 examples/setup_duckdb.py target/payload_adt.duckdb
+nix develop -c cargo run -- run examples/payload_adt.la target/payload_adt.duckdb
+```
+
 The check pipeline is:
 
 1. **Formatting/style checks** - enforce strict formatting (spaces only, 4-space indents, no trailing whitespace, final newline).

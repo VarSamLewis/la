@@ -1,6 +1,8 @@
-# Rust IR
+# La typed relational IR
 
-This document describes the compiler's current typed relational IR as implemented in `src/ir.rs`. The La surface syntax is defined in `syntax.md`.
+This document describes the compiler's current typed relational IR as
+implemented in `src/ir.rs`. The surface syntax is defined in
+[syntax.md](syntax.md).
 
 The IR is **planning-oriented**: it represents resolved, typed relational operations. SQL query shaping/rendering is a separate phase (`src/sql.rs`) that converts IR into a SQL query model and then renders SQL.
 

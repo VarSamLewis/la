@@ -1,0 +1,50 @@
+# La status
+
+La is an early compiler prototype for a typed, functional query language. The
+current implementation is **v0.0.1** and targets DuckDB SQL.
+
+## What works today
+
+- Strict source formatting checks, `--` line comments, and `/* ... */` block
+  comments.
+- Record schemas with `Int`, `Decimal`, `Bool`, and `String` fields.
+- Table bindings and relational pipelines.
+- Joins, filters, projections, grouping, aggregates, sorting, limits, and
+  distinct queries.
+- Literals, column references, arithmetic, comparisons, boolean logic, and
+  `avg`, `count`, `sum`, `min`, and `max`.
+- Name resolution, type/shape validation, SQL generation, DuckDB catalog
+  checks, and query execution.
+- `parse`, `compile`, and `run`. Generated SQL is written to
+  `target/<source-name>.sql` by `compile` and `run`.
+
+## Language specification roadmap
+
+| Construct | Purpose | v0.0.1 status |
+| --- | --- | --- |
+| `let` | Immutable bindings | **Supported** for relation bindings |
+| `fn` | Functions and recursion | Planned |
+| `type` | Algebraic data types | **Partially supported**: record/schema declarations only |
+| `match` | Pattern matching and branching | Planned |
+| `if` | Conditional expressions | Planned |
+| `do` | Effect sequencing | Planned |
+| `|>` | Function application | **Supported** for relational pipeline steps |
+| Literals | Primitive values | **Supported**: integers, strings, booleans |
+| Records | Structured values | **Partially supported**: schemas and select/aggregate bodies |
+| Lists | Collections | Planned |
+
+## Important v0 constraints
+
+- A `type` declaration is a database row schema, not yet a general ADT.
+- There are no user-defined functions, modules, imports, effects, or recursion.
+- DuckDB is the only backend; the backend interface is intended for future
+  engines.
+- Duplicate columns after a join must be qualified (`c.ID`, not `.ID`).
+- SQL output prioritizes correctness over optimal query formatting.
+
+## Documentation map
+
+- [Language syntax](syntax.md)
+- [Compiler IR](ir.md)
+- [CLI commands](commands.md)
+- [Project direction](plan.md)

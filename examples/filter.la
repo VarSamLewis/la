@@ -1,8 +1,10 @@
+-- Select customers above an identifier threshold.
 type Customer = {
     CUSTOMER_ID: Int,
     NAME: String
 }
 
+/* Map the declared schema to the physical database table. */
 let customers = table<Customer>("CUSTOMER")
 
 customers

@@ -1,3 +1,4 @@
+/* A minimal sales schema used for projection and pagination. */
 type Sale = {
     SALE_ID: Int,
     CUSTOMER_ID: Int,
@@ -6,6 +7,7 @@ type Sale = {
 
 let sales = table<Sale>("SALES")
 
+-- Return the three highest-value sales.
 sales
     |> select(.SALE_ID, .CUSTOMER_ID, .AMOUNT)
     |> order_by(desc(.AMOUNT))

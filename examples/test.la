@@ -1,3 +1,4 @@
+-- A small file with multiple top-level query expressions.
 type Customer = {
     CUSTOMER_ID: Int,
     NAME: String
@@ -12,6 +13,7 @@ type Sale = {
 let customers = table<Customer>("CUSTOMER")
 let sales = table<Sale>("SALES")
 
+/* Each binding may be emitted as its own query. */
 customers
 sales
 customers

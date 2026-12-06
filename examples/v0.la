@@ -1,3 +1,4 @@
+-- v0 example: average sale amount per customer.
 type Customer = {
     CUSTOMER_ID: Int,
     NAME: String
@@ -9,9 +10,11 @@ type Sale = {
     AMOUNT: Decimal
 }
 
+/* The join aliases are introduced by the join lambda. */
 let customers = table<Customer>("CUSTOMER")
 let sales = table<Sale>("SALES")
 
+-- Keep customers with no sales via a left join.
 customers
     |> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
     |> group_by(c.CUSTOMER_ID)

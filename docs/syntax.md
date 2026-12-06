@@ -1,6 +1,8 @@
-# La Surface Syntax (v0)
+# La surface syntax (v0)
 
-This document defines the initial La surface syntax. The compiler's internal Rust representation is sketched in `ir.md`.
+This document defines the implemented v0 surface syntax. The compiler's
+internal representation is described in [ir.md](ir.md); supported and planned
+language features are tracked in [status.md](status.md).
 
 ## v0 goal
 
@@ -66,6 +68,8 @@ GROUP BY c.CUSTOMER_ID;
 | `alias.COLUMN` | Qualified column reference | `c.CUSTOMER_ID` |
 | Literals | Int, String, Bool | `1`, `"Alice"`, `true` |
 | Binary ops | Comparison, logical, arithmetic | `.A == .B`, `.A > 1 and .B < 2`, `.A + 1` |
+| `--` comments | Comment to the end of a line | `-- Load source data` |
+| `/* ... */` comments | Non-nested block comment | `/* Load source data */` |
 
 ## Notes
 

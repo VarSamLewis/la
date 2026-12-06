@@ -600,8 +600,8 @@ fn keyword_boundary_peek(input: &str, kw: &str) -> bool {
     }
 }
 
-/// Consume whitespace and line comments. Comments begin with `//` and extend
-/// to the end of the line; they are accepted wherever ordinary whitespace is.
+/// Consume whitespace and comments. Line comments begin with `--`; block
+/// comments use `/*` and `*/`. Both forms are accepted wherever whitespace is.
 fn ws(input: &mut &str) -> ModalResult<()> {
     consume_ws(input, false)
 }
@@ -617,11 +617,16 @@ fn consume_ws(input: &mut &str, required: bool) -> ModalResult<()> {
         let before = *input;
         let trimmed = input.trim_start_matches(char::is_whitespace);
         *input = trimmed;
-        if let Some(rest) = input.strip_prefix("//") {
+        if let Some(rest) = input.strip_prefix("--") {
             *input = match rest.find('\n') {
                 Some(index) => &rest[index + 1..],
                 None => "",
             };
+        } else if let Some(rest) = input.strip_prefix("/*") {
+            let Some(index) = rest.find("*/") else {
+                return Err(winnow::error::ErrMode::Backtrack(ContextError::new()));
+            };
+            *input = &rest[index + 2..];
         }
         if *input == before {
             break;
@@ -652,6 +657,24 @@ mod tests {
     fn parse_let_table() {
         let input = r#"let customers = table<Customer>("CUSTOMER")"#;
         assert!(parse_file(input).is_ok());
+    }
+
+    #[test]
+    fn parses_line_and_block_comments() {
+        let input = r#"
+-- A source schema
+type Sale = { /* physical sale identifier */
+    SALE_ID: Int,
+    AMOUNT: Decimal
+}
+
+let sales = table<Sale>("SALES") -- remote table
+
+sales
+|> filter(.AMOUNT > 10)
+"#;
+        let result = parse_file(input);
+        assert!(result.is_ok(), "{result:?}");
     }
 
     /// The parser should accept the full v0 example from syntax.md.

@@ -38,6 +38,8 @@
 
             # Useful CLI tools
             git
+            hyperfine
+            perf
           ];
 
           env = {

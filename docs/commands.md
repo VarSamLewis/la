@@ -1,6 +1,7 @@
-# La CLI Commands
+# La CLI commands
 
-This document describes the v0 `la` command-line interface.
+This document describes the v0.0.1 `la` command-line interface. For supported
+language features, see [status.md](status.md).
 
 ## Overview
 
@@ -29,6 +30,30 @@ cargo run --features duckdb-bundled -- run examples/v0.la examples/v0.duckdb
 ```
 
 The `cargo run-bundled` alias is defined in `.cargo/config.toml`.
+
+## Performance testing
+
+Build once, then benchmark the binary directly (without Cargo's command
+startup overhead). Run these from `nix develop`, which supplies the shared
+library runtime required by the default linked DuckDB backend:
+
+```bash
+cargo build
+target/debug/la run examples/v0.la examples/v0.duckdb
+
+# Wall-clock benchmark with warmup and multiple runs.
+hyperfine --warmup 3 \
+  'target/debug/la run examples/v0.la examples/v0.duckdb'
+
+# Linux hardware/software counters for one execution.
+perf stat target/debug/la run examples/v0.la examples/v0.duckdb
+```
+
+For a single command from outside the shell:
+
+```bash
+nix develop -c target/debug/la run examples/v0.la examples/v0.duckdb
+```
 
 The check pipeline is:
 

@@ -1,3 +1,4 @@
+-- Filtering with boolean logic and string literals.
 type Customer = {
     CUSTOMER_ID: Int,
     NAME: String
@@ -12,10 +13,12 @@ type Sale = {
 let customers = table<Customer>("CUSTOMER")
 let sales = table<Sale>("SALES")
 
+/* Customer predicate uses an integer and a string literal. */
 customers
     |> filter(.CUSTOMER_ID >= 2 and .NAME != "Alice")
     |> select(.CUSTOMER_ID, .NAME)
 
+-- Sort the independently queried sales relation.
 sales
     |> filter(.AMOUNT > 5)
     |> order_by(asc(.SALE_ID))

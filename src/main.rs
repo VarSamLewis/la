@@ -429,7 +429,6 @@ fn cmd_run(path: &str, source: &str, db_path: &str) {
             println!();
         }
     }
-
 }
 
 /// Write generated SQL to the standard build artifact directory.

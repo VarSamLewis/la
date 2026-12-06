@@ -57,11 +57,13 @@ fn main() {
             &parsed.path,
             &source,
             parsed.db.as_deref().expect("compile requires db"),
+            parsed.native_adts,
         ),
         "run" => cmd_run(
             &parsed.path,
             &source,
             parsed.db.as_deref().unwrap_or(":memory:"),
+            parsed.native_adts,
         ),
         other => {
             eprintln!("unknown command: {other}");
@@ -80,11 +82,13 @@ fn print_usage() {
     println!("usage:");
     println!("  la parse [--show] <file.la>");
     println!("  la compile --db <db.duckdb> <file.la>");
-    println!("  la run <file.la> [db.duckdb]");
+    println!("  la run [--native-adts] <file.la> [db.duckdb]");
+    println!("  la compile --native-adts --db <db.duckdb> <file.la>");
     println!();
     println!("options:");
     println!("  -h, --help       Print this help message");
     println!("  -V, --version    Print the La version");
+    println!("      --native-adts Use native DuckDB STRUCT columns (requires matching catalog)");
 }
 
 /// Print command usage to stderr for argument errors.
@@ -92,7 +96,7 @@ fn print_usage_to_stderr() {
     eprintln!("usage:");
     eprintln!("  la parse [--show] <file.la>");
     eprintln!("  la compile --db <db.duckdb> <file.la>");
-    eprintln!("  la run <file.la> [db.duckdb]");
+    eprintln!("  la run [--native-adts] <file.la> [db.duckdb]");
 }
 
 /// Parsed CLI arguments.
@@ -101,6 +105,7 @@ struct Args {
     path: String,
     show_ast: bool,
     db: Option<String>,
+    native_adts: bool,
 }
 
 /// Parse CLI arguments into a structured form.
@@ -116,12 +121,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             path: args[0].clone(),
             show_ast: false,
             db: None,
+            native_adts: false,
         });
     }
 
     let command = args[0].clone();
     let mut show_ast = false;
     let mut db = None;
+    let mut native_adts = false;
     let mut path: Option<String> = None;
 
     let mut i = 1;
@@ -129,6 +136,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         match args[i].as_str() {
             "--show" => {
                 show_ast = true;
+                i += 1;
+            }
+            "--native-adts" => {
+                native_adts = true;
                 i += 1;
             }
             "--db" => {
@@ -164,6 +175,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     if show_ast && command != "parse" {
         return Err("--show is only supported by `la parse`".to_string());
     }
+    if native_adts && command != "compile" && command != "run" {
+        return Err("--native-adts is only supported by `la compile` and `la run`".to_string());
+    }
     if db.is_some() && command == "parse" {
         return Err(
             "--db is not supported by `la parse` (parse is backend-independent)".to_string(),
@@ -181,6 +195,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         path,
         show_ast,
         db,
+        native_adts,
     })
 }
 
@@ -209,7 +224,7 @@ fn cmd_parse(path: &str, source: &str, show_ast: bool) {
 }
 
 /// Handle `la compile`.
-fn cmd_compile(path: &str, source: &str, db_path: &str) {
+fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
     println!("Compiling {path}");
 
     // Run backend-independent parse checks (1-4).
@@ -222,6 +237,14 @@ fn cmd_compile(path: &str, source: &str, db_path: &str) {
             process::exit(1);
         }
     };
+    let plans = match native_adts {
+        true => la::backend::duckdb::optimize_native_adt_plans(db_path, &result.plans),
+        false => Ok(result.plans.clone()),
+    }
+    .unwrap_or_else(|err| {
+        eprintln!("\n{path}: compile failed\nerror: [physical optimization] {err}");
+        process::exit(1);
+    });
 
     // Stage 5: catalog check against the target database.
     print_check_event(CheckEvent {
@@ -229,7 +252,7 @@ fn cmd_compile(path: &str, source: &str, db_path: &str) {
         label: "Catalog checks",
         status: StepStatus::Running,
     });
-    match la::backend::duckdb::check_catalog(db_path, &result.plans) {
+    match la::backend::duckdb::check_catalog(db_path, &plans) {
         Ok(()) => {
             print_check_event(CheckEvent {
                 step: "catalog",
@@ -257,11 +280,11 @@ fn cmd_compile(path: &str, source: &str, db_path: &str) {
         status: StepStatus::Running,
     });
     let mut sqls = Vec::new();
-    for (idx, plan) in result.plans.iter().enumerate() {
+    for (idx, plan) in plans.iter().enumerate() {
         match la::sql::emit_sql(plan) {
             Ok(sql) => sqls.push(sql),
             Err(err) => {
-                let msg = if result.plans.len() > 1 {
+                let msg = if plans.len() > 1 {
                     format!("query {}: {err}", idx + 1)
                 } else {
                     err.clone()
@@ -292,7 +315,7 @@ fn cmd_compile(path: &str, source: &str, db_path: &str) {
     println!();
     println!("== SQL ==");
     for (idx, sql) in sqls.iter().enumerate() {
-        if result.plans.len() > 1 {
+        if plans.len() > 1 {
             println!("-- query {}", idx + 1);
         }
         println!("{sql}");
@@ -305,7 +328,7 @@ fn cmd_compile(path: &str, source: &str, db_path: &str) {
 }
 
 /// Handle `la run`.
-fn cmd_run(path: &str, source: &str, db_path: &str) {
+fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
     println!("Running {path}");
 
     // Run backend-independent parse checks.
@@ -318,6 +341,14 @@ fn cmd_run(path: &str, source: &str, db_path: &str) {
             process::exit(1);
         }
     };
+    let plans = match native_adts {
+        true => la::backend::duckdb::optimize_native_adt_plans(db_path, &result.plans),
+        false => Ok(result.plans.clone()),
+    }
+    .unwrap_or_else(|err| {
+        eprintln!("\n{path}: run failed\nerror: [physical optimization] {err}");
+        process::exit(1);
+    });
 
     // Catalog check against the target database.
     print_check_event(CheckEvent {
@@ -325,7 +356,7 @@ fn cmd_run(path: &str, source: &str, db_path: &str) {
         label: "Catalog checks",
         status: StepStatus::Running,
     });
-    if let Err(err) = la::backend::duckdb::check_catalog(db_path, &result.plans) {
+    if let Err(err) = la::backend::duckdb::check_catalog(db_path, &plans) {
         print_check_event(CheckEvent {
             step: "catalog",
             label: "Catalog checks",
@@ -349,11 +380,11 @@ fn cmd_run(path: &str, source: &str, db_path: &str) {
         status: StepStatus::Running,
     });
     let mut sqls = Vec::new();
-    for (idx, plan) in result.plans.iter().enumerate() {
+    for (idx, plan) in plans.iter().enumerate() {
         match la::sql::emit_sql(plan) {
             Ok(sql) => sqls.push(sql),
             Err(err) => {
-                let msg = if result.plans.len() > 1 {
+                let msg = if plans.len() > 1 {
                     format!("query {}: {err}", idx + 1)
                 } else {
                     err.clone()
@@ -503,5 +534,15 @@ mod tests {
         let args = parse_args(&["parse".into(), "--show".into(), "test.la".into()]).unwrap();
         assert_eq!(args.command, "parse");
         assert!(args.show_ast);
+
+        let native = parse_args(&[
+            "run".into(),
+            "--native-adts".into(),
+            "test.la".into(),
+            "test.duckdb".into(),
+        ])
+        .unwrap();
+        assert!(native.native_adts);
+        assert!(parse_args(&["parse".into(), "--native-adts".into(), "test.la".into()]).is_err());
     }
 }

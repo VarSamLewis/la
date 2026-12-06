@@ -13,6 +13,7 @@ use crate::{backend::Backend, ir};
 pub struct DuckDbBackend {
     connection: Connection,
     database: String,
+    native_adts: bool,
 }
 
 impl DuckDbBackend {
@@ -22,7 +23,293 @@ impl DuckDbBackend {
         Ok(Self {
             connection,
             database: path.to_string(),
+            native_adts: false,
         })
+    }
+
+    pub fn open_with_native_adts(path: &str) -> Result<Self, String> {
+        let mut backend = Self::open(path)?;
+        backend.native_adts = true;
+        Ok(backend)
+    }
+
+    fn table_columns(&self, table: &str) -> Result<Vec<(String, String)>, String> {
+        let mut statement = self.connection.prepare(
+            "SELECT column_name, data_type FROM information_schema.columns WHERE upper(table_name) = upper(?) ORDER BY ordinal_position"
+        ).map_err(|err| format!("DuckDB catalog query preparation failed: {err}"))?;
+        statement
+            .query_map([table], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|err| format!("DuckDB catalog query failed: {err}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("DuckDB catalog result failed: {err}"))
+    }
+}
+
+/// Replace flattened ADT columns in a logical plan with a DuckDB STRUCT column
+/// layout. Native mode is opt-in and requires the table catalog to already use
+/// the corresponding STRUCT columns; it never changes the database schema.
+pub fn optimize_native_adt_plans(
+    path: &str,
+    plans: &[ir::Relation],
+) -> Result<Vec<ir::Relation>, String> {
+    let backend = DuckDbBackend::open_with_native_adts(path)?;
+    plans
+        .iter()
+        .map(|plan| backend.optimize_plan(plan))
+        .collect()
+}
+
+fn optimize_native_adt_plans_with_backend(
+    backend: &DuckDbBackend,
+    plans: &[ir::Relation],
+) -> Result<Vec<ir::Relation>, String> {
+    let mut rewrites = Vec::<ColumnRewrite>::new();
+    for plan in plans {
+        for scan in collect_scans(plan) {
+            let groups = native_adt_groups(&scan.schema);
+            if groups.is_empty() {
+                continue;
+            }
+            let columns = backend.table_columns(&scan.table)?;
+            for group in &groups {
+                let actual = columns
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(&group.prefix))
+                    .ok_or_else(|| {
+                        format!(
+                            "native ADT `{}` requested, but table `{}` has no STRUCT column `{}`",
+                            group.adt_name, scan.table, group.prefix
+                        )
+                    })?;
+                if !struct_type_compatible(&group.prefix, &group.fields, &actual.1) {
+                    return Err(format!(
+                        "native ADT column `{}.{}` is incompatible with La's flattened ADT `{}`; expected STRUCT fields [{}], found `{}`",
+                        scan.table,
+                        group.prefix,
+                        group.adt_name,
+                        expected_struct_fields(&group.prefix, &group.fields),
+                        actual.1
+                    ));
+                }
+                for field in &group.fields {
+                    let suffix = if field
+                        .name
+                        .eq_ignore_ascii_case(&format!("{}_TAG", group.prefix))
+                    {
+                        "tag".to_string()
+                    } else {
+                        field.name[group.prefix.len() + 1..].to_ascii_lowercase()
+                    };
+                    rewrites.push(ColumnRewrite {
+                        relation: field.relation.clone(),
+                        old_name: field.name.clone(),
+                        new_name: format!("{}.{}", group.prefix, suffix),
+                    });
+                }
+            }
+        }
+    }
+    let mut optimized = plans.to_vec();
+    for plan in &mut optimized {
+        optimize_relation(plan, &rewrites);
+    }
+    Ok(optimized)
+}
+
+#[derive(Clone)]
+struct NativeAdt {
+    prefix: String,
+    adt_name: String,
+    fields: Vec<ir::Field>,
+}
+
+struct ColumnRewrite {
+    relation: String,
+    old_name: String,
+    new_name: String,
+}
+
+fn native_adt_groups(schema: &[ir::Field]) -> Vec<NativeAdt> {
+    let tags = schema
+        .iter()
+        .filter_map(|field| {
+            let ir::Type::Enum(adt_name) = &field.ty else {
+                return None;
+            };
+            let prefix = field.name.strip_suffix("_TAG")?;
+            Some((prefix.to_string(), adt_name.clone()))
+        })
+        .collect::<Vec<_>>();
+    tags.iter()
+        .filter(|(prefix, _)| {
+            !tags
+                .iter()
+                .any(|(other, _)| other != prefix && prefix.starts_with(&format!("{other}_")))
+        })
+        .map(|(prefix, adt_name)| {
+            let fields = schema
+                .iter()
+                .filter(|field| {
+                    field.name.eq_ignore_ascii_case(&format!("{prefix}_TAG"))
+                        || field
+                            .name
+                            .to_ascii_uppercase()
+                            .starts_with(&format!("{}_", prefix.to_ascii_uppercase()))
+                })
+                .cloned()
+                .collect();
+            NativeAdt {
+                prefix: prefix.clone(),
+                adt_name: adt_name.clone(),
+                fields,
+            }
+        })
+        .collect()
+}
+
+fn relative_field_name(prefix: &str, field: &ir::Field) -> String {
+    if field.name.eq_ignore_ascii_case(&format!("{prefix}_TAG")) {
+        "tag".to_string()
+    } else {
+        field.name[prefix.len() + 1..].to_ascii_lowercase()
+    }
+}
+
+fn expected_struct_fields(prefix: &str, fields: &[ir::Field]) -> String {
+    fields
+        .iter()
+        .map(|field| {
+            format!(
+                "{} {}",
+                relative_field_name(prefix, field),
+                duckdb_scalar_type(&field.ty)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn duckdb_scalar_type(ty: &ir::Type) -> &'static str {
+    match ty {
+        ir::Type::Int => "integer",
+        ir::Type::Decimal => "decimal",
+        ir::Type::Bool => "boolean",
+        ir::Type::String | ir::Type::Enum(_) => "varchar",
+        ir::Type::Adt(_) => "struct",
+    }
+}
+
+fn struct_type_compatible(prefix: &str, fields: &[ir::Field], data_type: &str) -> bool {
+    let actual = data_type.to_ascii_lowercase().replace(' ', "");
+    actual.starts_with("struct(")
+        && fields.iter().all(|field| {
+            let name = relative_field_name(prefix, field);
+            let ty = if field.name.ends_with("_TAG") {
+                "varchar"
+            } else {
+                duckdb_scalar_type(&field.ty)
+            };
+            actual.contains(&format!("{name}{ty}")) || actual.contains(&format!("{name}enum("))
+        })
+}
+
+fn optimize_relation(plan: &mut ir::Relation, rewrites: &[ColumnRewrite]) {
+    match plan {
+        ir::Relation::Scan { schema, .. } => {
+            for group in native_adt_groups(schema) {
+                schema.retain(|field| !group.fields.iter().any(|item| item.name == field.name));
+                if let Some(tag) = group.fields.iter().find(|field| {
+                    field
+                        .name
+                        .eq_ignore_ascii_case(&format!("{}_TAG", group.prefix))
+                }) {
+                    schema.push(ir::Field {
+                        relation: tag.relation.clone(),
+                        name: group.prefix,
+                        ty: ir::Type::Adt(group.adt_name),
+                    });
+                }
+            }
+        }
+        ir::Relation::Filter {
+            input, predicate, ..
+        } => {
+            optimize_relation(input, rewrites);
+            rewrite_expr(predicate, rewrites);
+        }
+        ir::Relation::Project { input, columns, .. } => {
+            optimize_relation(input, rewrites);
+            for column in columns {
+                rewrite_expr(&mut column.expr, rewrites);
+            }
+        }
+        ir::Relation::Join {
+            left,
+            right,
+            condition,
+            ..
+        } => {
+            optimize_relation(left, rewrites);
+            optimize_relation(right, rewrites);
+            rewrite_expr(condition, rewrites);
+        }
+        ir::Relation::Aggregate {
+            input,
+            keys,
+            aggregates,
+            ..
+        } => {
+            optimize_relation(input, rewrites);
+            for item in keys.iter_mut().chain(aggregates) {
+                rewrite_expr(&mut item.expr, rewrites);
+            }
+        }
+        ir::Relation::Sort { input, keys, .. } => {
+            optimize_relation(input, rewrites);
+            for key in keys {
+                rewrite_expr(&mut key.expr, rewrites);
+            }
+        }
+        ir::Relation::Limit { input, .. } | ir::Relation::Distinct { input, .. } => {
+            optimize_relation(input, rewrites)
+        }
+    }
+}
+
+fn rewrite_expr(expr: &mut ir::Expr, rewrites: &[ColumnRewrite]) {
+    match expr {
+        ir::Expr::Column { relation, name } => {
+            if let Some(rewrite) = rewrites
+                .iter()
+                .find(|rewrite| rewrite.relation == *relation && rewrite.old_name == *name)
+            {
+                *name = rewrite.new_name.clone();
+            }
+        }
+        ir::Expr::Call { args, .. } => {
+            for arg in args {
+                rewrite_expr(arg, rewrites);
+            }
+        }
+        ir::Expr::Unary { expr, .. } => rewrite_expr(expr, rewrites),
+        ir::Expr::Binary { left, right, .. } => {
+            rewrite_expr(left, rewrites);
+            rewrite_expr(right, rewrites);
+        }
+        ir::Expr::Case { subject, arms } => {
+            rewrite_expr(subject, rewrites);
+            for arm in arms {
+                rewrite_expr(&mut arm.value, rewrites);
+            }
+        }
+        ir::Expr::Construct { fields, .. } => {
+            for (_, value) in fields {
+                rewrite_expr(value, rewrites);
+            }
+        }
+        ir::Expr::Literal(_) => {}
     }
 }
 
@@ -104,6 +391,14 @@ impl Backend for DuckDbBackend {
             result_rows.push(values);
         }
         Ok(render_table(&headers, &result_rows))
+    }
+
+    fn optimize_plan(&self, portable: &ir::Relation) -> Result<ir::Relation, String> {
+        if !self.native_adts {
+            return Ok(portable.clone());
+        }
+        optimize_native_adt_plans_with_backend(self, std::slice::from_ref(portable))
+            .map(|mut plans| plans.remove(0))
     }
 }
 
@@ -222,6 +517,61 @@ fn types_compatible(la_ty: &ir::Type, duckdb_ty: &str) -> bool {
         ir::Type::Bool => db.contains("BOOL"),
         ir::Type::String => db.contains("CHAR") || db.contains("TEXT") || db.contains("STRING"),
         ir::Type::Enum(_) => db.contains("CHAR") || db.contains("TEXT") || db.contains("STRING"),
-        ir::Type::Adt(_) => false,
+        ir::Type::Adt(_) => db.contains("STRUCT"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_struct_optimization_rewrites_nested_column_paths() {
+        let source = r#"
+type Payment = Card { last4: String } | BankTransfer { reference: String }
+type Invoice = { PAYMENT: Payment }
+let invoices = table<Invoice>("INVOICES")
+invoices |> select {
+    REFERENCE = match .PAYMENT {
+        Card { last4 } -> last4,
+        BankTransfer { reference } -> reference
+    }
+}
+"#;
+        let ast = crate::parse_file(source).unwrap();
+        let plan = crate::lower::lower_file(&ast).unwrap().remove(0);
+        let mut backend = DuckDbBackend::open(":memory:").unwrap();
+        backend.native_adts = true;
+        backend.connection.execute_batch(
+            "CREATE TABLE INVOICES (PAYMENT STRUCT(tag VARCHAR, card_last4 VARCHAR, bank_transfer_reference VARCHAR));"
+        ).unwrap();
+
+        let optimized = backend.optimize_plan(&plan).unwrap();
+        backend
+            .check_catalog(std::slice::from_ref(&optimized))
+            .unwrap();
+        let sql = crate::sql::emit_sql(&optimized).unwrap();
+        assert!(sql.contains("t0.PAYMENT.tag"));
+        assert!(sql.contains("t0.PAYMENT.card_last4"));
+        assert!(sql.contains("t0.PAYMENT.bank_transfer_reference"));
+    }
+
+    #[test]
+    fn native_struct_optimization_rejects_incompatible_catalog_layout() {
+        let source = r#"
+type Payment = Card { last4: String } | BankTransfer { reference: String }
+type Invoice = { PAYMENT: Payment }
+let invoices = table<Invoice>("INVOICES")
+invoices |> select { PAYMENT_TAG = match .PAYMENT { Card { last4 } -> last4, BankTransfer { reference } -> reference } }
+"#;
+        let ast = crate::parse_file(source).unwrap();
+        let plan = crate::lower::lower_file(&ast).unwrap().remove(0);
+        let mut backend = DuckDbBackend::open(":memory:").unwrap();
+        backend.native_adts = true;
+        backend.connection.execute_batch(
+            "CREATE TABLE INVOICES (PAYMENT STRUCT(tag VARCHAR, card_last4 INTEGER, bank_transfer_reference VARCHAR));"
+        ).unwrap();
+        let error = backend.optimize_plan(&plan).unwrap_err();
+        assert!(error.contains("incompatible"));
     }
 }

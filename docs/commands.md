@@ -62,6 +62,18 @@ nix develop -c python3 examples/setup_duckdb.py target/payload_adt.duckdb
 nix develop -c cargo run -- run examples/payload_adt.la target/payload_adt.duckdb
 ```
 
+To opt in to the native `STRUCT` layout, initialize the same sample database
+and run the native-schema counterpart explicitly:
+
+```bash
+nix develop -c python3 examples/setup_duckdb.py target/payload_adt.duckdb
+nix develop -c cargo run -- run --native-adts examples/payload_adt_native.la target/payload_adt.duckdb
+```
+
+`--native-adts` requires a catalog-compatible `STRUCT` column and errors rather
+than silently using the flattened layout when the requested native schema is
+absent or incompatible.
+
 The check pipeline is:
 
 1. **Formatting/style checks** - enforce strict formatting (spaces only, 4-space indents, no trailing whitespace, final newline).

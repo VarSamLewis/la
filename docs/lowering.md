@@ -7,10 +7,9 @@ The compiler currently implements the **v0** rows below for DuckDB. Rows marked
 **proposed** describe the intended direction and are not language features yet.
 
 The IR now has backend-independent ADT definitions and physical-field mapping
-types. `src/physical.rs` implements the portable recursive flattening pass;
-the backend trait exposes an optimization hook. The DuckDB hook currently
-retains the portable mapping—native `ENUM`/`STRUCT` SQL/catalog rewriting is
-not implemented yet.
+types. `src/physical.rs` implements portable recursive flattening. DuckDB's
+`--native-adts` option rewrites compatible flattened plan references to nested
+field paths under a native `STRUCT` column. The default remains flattened.
 
 ## Design rules
 
@@ -157,28 +156,41 @@ catalog validation and SQL backends.
 ### Native backend representations: explicit opt-in
 
 DuckDB may optimize the same logical type without changing La semantics, but
-only when the user/backend configuration explicitly requests native types.
+only when the user explicitly requests native types with `--native-adts`.
 There is no automatic catalog-driven switch: implicit representation changes
 would make builds and migrations depend on the database currently connected.
 The default remains portable flattening.
 
-For example, a future backend configuration could request:
+The backend verifies that the catalog has the requested representation and
+errors if it does not; it does not silently fall back to a different physical
+schema.
 
-```text
-representation Payment = duckdb_native
+DuckDB's current native mapping uses a `STRUCT` with a `tag` field and one
+nullable field for each flattened payload path. For `Payment`, a compatible
+column resembles:
+
+```sql
+PAYMENT STRUCT(
+    tag VARCHAR,
+    card_last4 VARCHAR,
+    card_billing_tag VARCHAR,
+    card_billing_email_address VARCHAR,
+    card_billing_phone_number VARCHAR,
+    bank_transfer_reference VARCHAR
+)
 ```
 
-The exact configuration syntax is not decided yet. The backend must verify
-that the catalog has the requested representation and give an error if it does
-not; it must not silently fall back to a different physical schema.
+Tag members may use DuckDB `ENUM` in place of `VARCHAR`; the query compares
+them against the declared La variant labels. The backend validates the named
+members against catalog metadata before emitting field-path SQL.
 
-DuckDB's native mapping may use:
+The mapping direction is:
 
 | Logical construct | Canonical portable form | DuckDB-native form |
 | --- | --- | --- |
 | Enum tag | `VARCHAR` discriminator | `ENUM('Pending', 'Completed', ...)` |
 | Record payload | flattened nullable columns | `STRUCT(field TYPE, ...)` |
-| Payload ADT | tag + flattened payload columns | tag `ENUM` + nullable `STRUCT` payloads |
+| Payload ADT | tag + flattened payload columns | `STRUCT(tag, variant_payload_paths...)` |
 | Nested ADT | recursively flattened path | nested `STRUCT`/`ENUM` values |
 
 SQL lowering operates on logical typed IR, while a backend-specific

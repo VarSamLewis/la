@@ -37,9 +37,9 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 
 - A `type` declaration is a database row schema, not yet a general ADT.
 - There are no user-defined functions, modules, imports, effects, or recursion.
-- DuckDB is the only backend. Payload ADT table values use flattened columns;
-  constructor expressions produce DuckDB `STRUCT` values. Native table
-  representation optimization remains planned.
+- DuckDB is the only backend. Payload ADT table values default to flattened
+  columns; `--native-adts` opts into compatible native `STRUCT` columns.
+  Constructor expressions produce DuckDB `STRUCT` values.
 - Logical ADT definitions, physical field mappings, portable flattening, and
   a backend schema-optimization hook are implemented. Native DuckDB rewriting
   is still planned.

@@ -54,6 +54,23 @@ CREATE TABLE INVOICES (
 INSERT INTO INVOICES VALUES
     (1, 'Card', '1234', 'Email', 'billing@example.com', NULL, NULL),
     (2, 'BankTransfer', NULL, NULL, NULL, NULL, 'wire-789');
+
+-- Explicit native DuckDB STRUCT variant. Run with `la run --native-adts`.
+CREATE TABLE INVOICES_NATIVE (
+    ID INTEGER,
+    PAYMENT STRUCT(
+        tag ENUM('Card', 'BankTransfer'),
+        card_last4 VARCHAR,
+        card_billing_tag ENUM('Email', 'Phone'),
+        card_billing_email_address VARCHAR,
+        card_billing_phone_number VARCHAR,
+        bank_transfer_reference VARCHAR
+    )
+);
+
+INSERT INTO INVOICES_NATIVE VALUES
+    (1, struct_pack(tag := 'Card', card_last4 := '1234', card_billing_tag := 'Email', card_billing_email_address := 'billing@example.com', card_billing_phone_number := NULL, bank_transfer_reference := NULL)),
+    (2, struct_pack(tag := 'BankTransfer', card_last4 := NULL, card_billing_tag := NULL, card_billing_email_address := NULL, card_billing_phone_number := NULL, bank_transfer_reference := 'wire-789'));
 """
 
 
@@ -92,7 +109,7 @@ def main() -> int:
 
     # Print a small confirmation and sample rows.
     print(f"created {db_path}")
-    for table in ("CUSTOMER", "SALES", "INVOICES"):
+    for table in ("CUSTOMER", "SALES", "INVOICES", "INVOICES_NATIVE"):
         print(f"\n{table}:")
         show = subprocess.run(
             ["duckdb", str(db_path), "-c", f"SELECT * FROM {table} ORDER BY 1;"],

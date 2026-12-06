@@ -1,0 +1,36 @@
+-- Same logical query as payload_adt.la against a DuckDB-native STRUCT column.
+
+type Contact =
+    Email { address: String }
+    | Phone { number: String }
+
+type Payment =
+    Card { last4: String, billing: Contact }
+    | BankTransfer { reference: String }
+
+type Invoice = {
+    ID: Int,
+    PAYMENT: Payment
+}
+
+let invoices = table<Invoice>("INVOICES_NATIVE")
+
+invoices
+    |> select {
+        ID = .ID,
+        PAYMENT_REFERENCE = match .PAYMENT {
+            Card { last4 } -> last4,
+            BankTransfer { reference } -> reference
+        },
+        PAYMENT_IS_KNOWN = match .PAYMENT {
+            Card { last4 } -> last4 == "1234",
+            BankTransfer { reference } -> reference == "wire-789"
+        },
+        BILLING_CONTACT = match .PAYMENT {
+            Card { billing } -> match billing {
+                Email { address } -> address,
+                Phone { number } -> number
+            },
+            BankTransfer { reference } -> reference
+        }
+    }

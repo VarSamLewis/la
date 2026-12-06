@@ -466,7 +466,13 @@ fn cmp_op(input: &mut &str) -> ModalResult<BinaryOp> {
 /// and column refs starting with `.` must be recognized as column refs.
 fn primary_expr(input: &mut &str) -> ModalResult<Expr> {
     alt((
-        alt((match_expr, column_ref, table_expr, bool_lit)),
+        alt((
+            match_expr,
+            constructor_expr,
+            column_ref,
+            table_expr,
+            bool_lit,
+        )),
         alt((
             call_expr,
             qualified_or_ident,
@@ -476,6 +482,30 @@ fn primary_expr(input: &mut &str) -> ModalResult<Expr> {
         )),
     ))
     .parse_next(input)
+}
+
+fn constructor_expr(input: &mut &str) -> ModalResult<Expr> {
+    let variant = ident.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    if !input.starts_with('{') {
+        return Err(winnow::error::ErrMode::Backtrack(ContextError::new()));
+    }
+    let fields = delimited(
+        ('{', ws),
+        separated(1.., constructor_field, (ws, ',', ws)),
+        (ws, opt(','), ws, '}'),
+    )
+    .parse_next(input)?;
+    Ok(Expr::Constructor { variant, fields })
+}
+
+fn constructor_field(input: &mut &str) -> ModalResult<(String, Expr)> {
+    let name = ident.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let _ = '='.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let value = expr.parse_next(input)?;
+    Ok((name, value))
 }
 
 /// Parse `match value { Variant -> expression, ... }`.

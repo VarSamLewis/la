@@ -78,8 +78,8 @@ constructs are supported. Flattened payload-ADT schemas are implemented.
 | Record value | flattened columns or a backend record value | `STRUCT` | Proposed |
 | `Option<T>` | nullable column/value | nullable `T` | Proposed |
 | Enum ADT: `type Status = Pending | Completed` | string/discriminator column | `VARCHAR` (current) or `ENUM` (future optimization) | Implemented |
-| Payload ADT | discriminator plus nullable payload columns | `STRUCT` payload or `UNION` where suitable | Flattened form implemented; native optimization proposed |
-| `match` over an enum | `CASE` on discriminator | same | Implemented for exhaustive matches, including direct payload fields |
+| Payload ADT | discriminator plus nullable payload columns | `STRUCT` payload or `UNION` where suitable | Flattened tables and scalar constructors implemented; native table optimization proposed |
+| `match` over an enum | `CASE` on discriminator | same | Implemented for exhaustive and nested payload matches |
 | `List<T>` | child relation or encoded collection, depending on operation | `LIST<T>` | Proposed |
 
 ### ADT representation example

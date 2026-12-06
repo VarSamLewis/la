@@ -109,6 +109,11 @@ pub enum Expr {
         subject: Box<Expr>,
         arms: Vec<CaseArm>,
     },
+    Construct {
+        ty: String,
+        variant: String,
+        fields: Vec<(String, Expr)>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

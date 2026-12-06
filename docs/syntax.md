@@ -12,8 +12,9 @@ La declares schemas. DuckDB can be used to validate/test the compiled query agai
 
 ## Approved ADT syntax (planned)
 
-Enum-only ADTs and the payload form shown below are implemented for flattened
-table schemas and direct payload matching. See
+Enum-only ADTs, payload constructors (including nested constructors), and
+payload patterns are implemented for flattened table schemas. Match binders
+can be used inside expressions, including nested matches. See
 [`examples/payload_adt.la`](../examples/payload_adt.la) for a runnable query.
 
 See [`examples/payload_adt.la`](../examples/payload_adt.la) for a complete
@@ -114,8 +115,9 @@ GROUP BY c.CUSTOMER_ID;
   implemented yet.
 - **Enum matches.** `match` accepts every variant of an enum exactly once and
   all branches must have the same type. It lowers to SQL `CASE`.
-- **Payload construction as a scalar expression**, nested payload ADTs, and
-  backend-native `STRUCT` optimization are not yet implemented.
+- Backend-native `STRUCT`/`ENUM` optimization is not yet implemented; DuckDB
+  execution uses flattened columns for table values and DuckDB `STRUCT` values
+  for constructor expressions.
 - Physical schema nullability, naming, and native-representation selection
   follow the design decisions in [lowering.md](lowering.md).
 - **Schemas are declared in La**. The compiler uses these declarations for type checking and SQL generation.

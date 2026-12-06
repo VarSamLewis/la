@@ -158,6 +158,10 @@ pub enum Expr {
         subject: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    Constructor {
+        variant: String,
+        fields: Vec<(String, Expr)>,
+    },
 
     /// A pipeline expression.
     ///

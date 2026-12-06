@@ -530,6 +530,19 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
             sql.push_str(" END");
             Ok(sql)
         }
+        ir::Expr::Construct {
+            variant, fields, ..
+        } => {
+            let fields = fields
+                .iter()
+                .map(|(name, value)| Ok(format!("{} := {}", name, render_expr(value)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(format!(
+                "struct_pack(tag := '{}', payload := struct_pack({}))",
+                variant.replace('\'', "''"),
+                fields.join(", ")
+            ))
+        }
     }
 }
 

@@ -24,8 +24,8 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 | --- | --- | --- |
 | `let` | Immutable bindings | **Supported** for relation bindings |
 | `fn` | Functions and recursion | Planned |
-| `type` | Algebraic data types | **Partially supported**: records, enum-only ADTs, and flattened payload ADTs |
-| `match` | Pattern matching and branching | **Partially supported**: exhaustive matches; direct payload-field bindings |
+| `type` | Algebraic data types | **Partially supported**: records, enum-only ADTs, flattened payload ADTs, and scalar/nested constructors |
+| `match` | Pattern matching and branching | **Partially supported**: exhaustive matches, nested payload patterns, and expression-level bindings |
 | `if` | Conditional expressions | Planned |
 | `do` | Effect sequencing | Planned |
 | `|>` | Function application | **Supported** for relational pipeline steps |
@@ -37,8 +37,9 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 
 - A `type` declaration is a database row schema, not yet a general ADT.
 - There are no user-defined functions, modules, imports, effects, or recursion.
-- DuckDB is the only backend. Payload ADTs currently use flattened columns;
-  nested ADTs and DuckDB-native `STRUCT` optimization remain planned.
+- DuckDB is the only backend. Payload ADT table values use flattened columns;
+  constructor expressions produce DuckDB `STRUCT` values. Native table
+  representation optimization remains planned.
 - Logical ADT definitions, physical field mappings, portable flattening, and
   a backend schema-optimization hook are implemented. Native DuckDB rewriting
   is still planned.

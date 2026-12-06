@@ -126,6 +126,9 @@ fn format_value(value: ValueRef<'_>) -> String {
         ValueRef::Double(value) => value.to_string(),
         ValueRef::Decimal(value) => value.to_string(),
         ValueRef::Text(value) => String::from_utf8_lossy(value).into_owned(),
+        ValueRef::Struct(_, _) => "<struct>".to_string(),
+        ValueRef::List(_, _) => "<list>".to_string(),
+        ValueRef::Array(_, _) => "<array>".to_string(),
         // Complex and temporal value rendering is deliberately conservative
         // until La exposes dedicated values for these DuckDB types.
         other => format!("{other:?}"),

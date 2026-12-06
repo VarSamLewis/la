@@ -289,6 +289,12 @@ fn validate_expr(expr: &ir::Expr, scope: &[ir::Field]) -> Result<(), String> {
             }
             Ok(())
         }
+        ir::Expr::Construct { fields, .. } => {
+            for (_, value) in fields {
+                validate_expr(value, scope)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -420,5 +426,6 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             .first()
             .map(|arm| infer_expr_type(&arm.value, scope))
             .unwrap_or_else(|| Err("match requires at least one arm".to_string())),
+        ir::Expr::Construct { ty, .. } => Ok(ir::Type::Adt(ty.clone())),
     }
 }

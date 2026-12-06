@@ -836,19 +836,7 @@ fn lower_scalar_expr_with_bindings(
                     wildcard_covers_rest = true;
                 }
                 let mut arm_bindings = bindings.clone();
-                let mut bound_names = std::collections::HashSet::new();
-                let mut pattern_fields = std::collections::HashSet::new();
                 for (payload_name, binding_name) in arm_fields {
-                    if !pattern_fields.insert(payload_name) {
-                        return Err(format!(
-                            "duplicate payload field `{payload_name}` in match pattern"
-                        ));
-                    }
-                    if !bound_names.insert(binding_name) {
-                        return Err(format!(
-                            "duplicate binding `{binding_name}` in match pattern"
-                        ));
-                    }
                     let info = info.expect("variant pattern has variant info");
                     let payload = info
                         .fields
@@ -1014,37 +1002,22 @@ fn adt_invariant_violation(
     }
     let known_tags = adt_variants
         .iter()
-        .map(|(name, _)| ir::Expr::Binary {
-            op: ir::BinaryOp::Eq,
-            left: Box::new(tag.clone()),
-            right: Box::new(ir::Expr::Literal(ir::Literal::Enum {
-                ty: enum_name.to_string(),
-                variant: (*name).clone(),
-            })),
-        })
+        .map(|(name, _)| tag_equals(&tag, enum_name, name))
         .collect::<Vec<_>>();
-    let unknown_tag = ir::Expr::Binary {
-        op: ir::BinaryOp::Or,
-        left: Box::new(ir::Expr::IsNull {
-            expr: Box::new(tag.clone()),
-            negated: false,
-        }),
-        right: Box::new(ir::Expr::Unary {
-            op: ir::UnaryOp::Not,
-            expr: Box::new(combine_bool(known_tags, ir::BinaryOp::Or)),
-        }),
-    };
+    let unknown_tag = combine_bool(
+        vec![
+            is_null(tag.clone(), false),
+            ir::Expr::Unary {
+                op: ir::UnaryOp::Not,
+                expr: Box::new(combine_bool(known_tags, ir::BinaryOp::Or)),
+            },
+        ],
+        ir::BinaryOp::Or,
+    );
 
     let mut invalid_cases = vec![unknown_tag];
     for (variant_name, info) in &adt_variants {
-        let active_tag = ir::Expr::Binary {
-            op: ir::BinaryOp::Eq,
-            left: Box::new(tag.clone()),
-            right: Box::new(ir::Expr::Literal(ir::Literal::Enum {
-                ty: enum_name.to_string(),
-                variant: (*variant_name).clone(),
-            })),
-        };
+        let active_tag = tag_equals(&tag, enum_name, variant_name);
         let mut payload_invalid = Vec::new();
         for payload in &info.fields {
             let payload_prefix = format!(
@@ -1069,13 +1042,13 @@ fn adt_invariant_violation(
                             && field.name.eq_ignore_ascii_case(&payload_prefix)
                     })
                     .ok_or_else(|| format!("missing payload column `{payload_prefix}`"))?;
-                payload_invalid.push(ir::Expr::IsNull {
-                    expr: Box::new(ir::Expr::Column {
+                payload_invalid.push(is_null(
+                    ir::Expr::Column {
                         relation: relation.to_string(),
                         name: column.name.clone(),
-                    }),
-                    negated: false,
-                });
+                    },
+                    false,
+                ));
             }
         }
         for (other_name, _) in &adt_variants {
@@ -1090,12 +1063,14 @@ fn adt_invariant_violation(
                         field.relation == relation
                             && field.name.to_ascii_uppercase().starts_with(&other_prefix)
                     })
-                    .map(|field| ir::Expr::IsNull {
-                        expr: Box::new(ir::Expr::Column {
-                            relation: relation.to_string(),
-                            name: field.name.clone(),
-                        }),
-                        negated: true,
+                    .map(|field| {
+                        is_null(
+                            ir::Expr::Column {
+                                relation: relation.to_string(),
+                                name: field.name.clone(),
+                            },
+                            true,
+                        )
                     }),
             );
         }
@@ -1108,6 +1083,24 @@ fn adt_invariant_violation(
         }
     }
     Ok(combine_bool(invalid_cases, ir::BinaryOp::Or))
+}
+
+fn tag_equals(tag: &ir::Expr, enum_name: &str, variant: &str) -> ir::Expr {
+    ir::Expr::Binary {
+        op: ir::BinaryOp::Eq,
+        left: Box::new(tag.clone()),
+        right: Box::new(ir::Expr::Literal(ir::Literal::Enum {
+            ty: enum_name.to_string(),
+            variant: variant.to_string(),
+        })),
+    }
+}
+
+fn is_null(expr: ir::Expr, negated: bool) -> ir::Expr {
+    ir::Expr::IsNull {
+        expr: Box::new(expr),
+        negated,
+    }
 }
 
 fn combine_bool(mut expressions: Vec<ir::Expr>, op: ir::BinaryOp) -> ir::Expr {

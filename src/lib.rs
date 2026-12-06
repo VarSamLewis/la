@@ -1,27 +1,36 @@
 //! La compiler library.
 //!
-//! This crate currently provides the v0 frontend for the La language:
-//! - `ast`: data structures representing parsed La source code
-//! - `parser`: Winnow-based parser that turns `.la` source text into an AST
-//! - `ir`: typed relational intermediate representation
-//! - `lower`: lowering pass from AST to IR
-//! - `sql`: SQL code generation from IR
-//! - `exec`: DuckDB execution helpers
+//! v0 compiler pipeline:
+//! - `parse`/`ast`: syntax parsing
+//! - `check`/`lower`/`ir`: name resolution, type/shape checks, typed plan
+//! - `sql`: SQL code generation
+//! - `backend`: backend-specific execution/catalog checks
 //!
-//! The public `parse_file` function is the main entry point for parsing.
+//! CLI contract (target):
+//! - `la parse`: syntax + semantic checks, no backend required
+//! - `la compile`: parse/check + SQL emission (+ backend catalog checks when applicable)
+//! - `la run`: compile + execute
 
 /// AST types produced by the parser.
 pub mod ast;
+/// Backend integrations (DuckDB, etc.).
+pub mod backend;
+/// Backend-independent semantic checks.
+pub mod check;
+/// Diagnostic/error types.
+pub mod error;
+/// Formatting checks.
+pub mod fmt;
 /// Typed relational intermediate representation.
 pub mod ir;
 /// AST -> IR lowering pass.
 pub mod lower;
 /// Parser implementation for the v0 La surface syntax.
 pub mod parser;
-/// DuckDB execution helpers.
-pub mod exec;
 /// SQL code generation.
 pub mod sql;
+/// Type and shape validation.
+pub mod validate;
 
-// Re-export the top-level parse function so callers can use `la::parse_file(...)`.
+// Re-export the top-level parse function for convenience.
 pub use parser::parse_file;

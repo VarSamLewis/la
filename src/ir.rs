@@ -55,8 +55,12 @@ pub struct Field {
 pub enum Expr {
     /// A column reference qualified by relation alias/name.
     Column { relation: String, name: String },
+    /// A literal value.
+    Literal(Literal),
     /// A function call, such as `avg(...)`.
     Call { function: String, args: Vec<Expr> },
+    /// A unary operation, such as `not`.
+    Unary { op: UnaryOp, expr: Box<Expr> },
     /// A binary operation, such as equality in a join condition.
     Binary {
         op: BinaryOp,
@@ -65,10 +69,35 @@ pub enum Expr {
     },
 }
 
+/// Supported unary operators.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnaryOp {
+    Not,
+}
+
+/// Literal scalar values in the v0 IR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Literal {
+    Int(i64),
+    String(String),
+    Bool(bool),
+}
+
 /// Supported binary operators in the v0 IR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BinaryOp {
     Eq,
+    NotEq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    And,
+    Or,
+    Add,
+    Sub,
+    Mul,
+    Div,
 }
 
 /// A named expression, used for aggregate keys/outputs.
@@ -83,6 +112,7 @@ pub struct NamedExpr {
 /// Join kinds supported by the v0 IR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JoinKind {
+    Inner,
     Left,
 }
 
@@ -96,6 +126,18 @@ pub enum Relation {
     Scan {
         table: String,
         alias: String,
+        schema: Vec<Field>,
+    },
+    /// Filter rows by a predicate.
+    Filter {
+        input: Box<Relation>,
+        predicate: Expr,
+        schema: Vec<Field>,
+    },
+    /// Project/select named output columns.
+    Project {
+        input: Box<Relation>,
+        columns: Vec<NamedExpr>,
         schema: Vec<Field>,
     },
     /// Join two relations.
@@ -113,6 +155,37 @@ pub enum Relation {
         aggregates: Vec<NamedExpr>,
         schema: Vec<Field>,
     },
+    /// Sort rows.
+    Sort {
+        input: Box<Relation>,
+        keys: Vec<SortKey>,
+        schema: Vec<Field>,
+    },
+    /// Limit rows.
+    Limit {
+        input: Box<Relation>,
+        count: usize,
+        schema: Vec<Field>,
+    },
+    /// Remove duplicate rows.
+    Distinct {
+        input: Box<Relation>,
+        schema: Vec<Field>,
+    },
+}
+
+/// A sort key with direction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortKey {
+    pub expr: Expr,
+    pub direction: SortDirection,
+}
+
+/// Sort direction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SortDirection {
+    Asc,
+    Desc,
 }
 
 impl Relation {
@@ -120,8 +193,27 @@ impl Relation {
     pub fn schema(&self) -> &[Field] {
         match self {
             Relation::Scan { schema, .. } => schema,
+            Relation::Filter { schema, .. } => schema,
+            Relation::Project { schema, .. } => schema,
             Relation::Join { schema, .. } => schema,
             Relation::Aggregate { schema, .. } => schema,
+            Relation::Sort { schema, .. } => schema,
+            Relation::Limit { schema, .. } => schema,
+            Relation::Distinct { schema, .. } => schema,
+        }
+    }
+
+    /// Return child relations for recursive traversal.
+    pub fn inputs(&self) -> Vec<&Relation> {
+        match self {
+            Relation::Scan { .. } => vec![],
+            Relation::Filter { input, .. } => vec![input],
+            Relation::Project { input, .. } => vec![input],
+            Relation::Join { left, right, .. } => vec![left, right],
+            Relation::Aggregate { input, .. } => vec![input],
+            Relation::Sort { input, .. } => vec![input],
+            Relation::Limit { input, .. } => vec![input],
+            Relation::Distinct { input, .. } => vec![input],
         }
     }
 }

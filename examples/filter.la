@@ -1,0 +1,10 @@
+type Customer = {
+    CUSTOMER_ID: Int,
+    NAME: String
+}
+
+let customers = table<Customer>("CUSTOMER")
+
+customers
+    |> filter(.CUSTOMER_ID > 1)
+    |> select(.CUSTOMER_ID, .NAME)

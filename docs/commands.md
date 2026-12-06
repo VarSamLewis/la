@@ -1,0 +1,240 @@
+# La CLI Commands
+
+This document describes the v0 `la` command-line interface.
+
+## Overview
+
+| Command | Purpose | Backend required | Status |
+| --- | --- | --- | --- |
+| `la parse` | Validate a `.la` file | No | Implemented (v0) |
+| `la compile` | Check against DuckDB catalog and emit SQL | Yes (DuckDB database for catalog checks) | Implemented (v0) |
+| `la run` | Compile and execute against DuckDB | Yes (DuckDB CLI/database) | Implemented (v0) |
+
+## Build profiles
+
+La defaults to duckdb-rs's linked/downloaded DuckDB library, avoiding a compile
+of DuckDB's C++ source tree. On NixOS, run development commands through
+`nix develop` so the shared C++ runtime is available:
+
+```bash
+nix develop -c cargo run -- run examples/v0.la examples/v0.duckdb
+```
+
+For a self-contained build that compiles DuckDB from source, explicitly enable
+the `duckdb-bundled` feature:
+
+```bash
+cargo run --features duckdb-bundled -- run examples/v0.la examples/v0.duckdb
+# or: cargo run-bundled run examples/v0.la examples/v0.duckdb
+```
+
+The `cargo run-bundled` alias is defined in `.cargo/config.toml`.
+
+The check pipeline is:
+
+1. **Formatting/style checks** - enforce strict formatting (spaces only, 4-space indents, no trailing whitespace, final newline).
+2. **Syntax** - parse the `.la` source.
+3. **Name/schema resolution** - resolve types, bindings, table sources, columns, aliases and lower to typed IR.
+4. **Type/shape checks** - validate pipeline shapes and expression types.
+5. **Catalog checks** - compare declared La schemas with the target DuckDB catalog (`compile`/`run`).
+6. **SQL emit / execute** - generate SQL (`compile`) and optionally execute it (`run`).
+
+`parse` is backend-independent and CI-friendly. `compile`/`run` are backend-aware.
+
+## `la parse`
+
+Validate a La source file.
+
+```bash
+la parse [--show] <file.la>
+```
+
+### What it does
+
+- Reads the `.la` file.
+- Runs backend-independent checks and prints step progress as it runs:
+  - `[ok] Formatting checks`
+  - `[ok] Syntax parsing`
+  - `[ok] Name/schema resolution`
+  - `[ok] Type/shape checks`
+- Prints the final file status.
+- Exits with code `0` when valid, `1` when invalid.
+
+### Flags
+
+- `--show` - print additional details. Currently prints the parsed AST. The status line is still printed after the details.
+
+### Examples
+
+```bash
+# Validate only
+cargo run -- parse examples/v0.la
+# Parsing examples/v0.la
+# [..] Formatting checks
+# [ok] Formatting checks
+# [..] Syntax parsing
+# [ok] Syntax parsing
+# [..] Name/schema resolution
+# [ok] Name/schema resolution
+# [..] Type/shape checks
+# [ok] Type/shape checks
+#
+# examples/v0.la: valid La
+
+# Validate and show AST
+cargo run -- parse --show examples/v0.la
+# ...steps...
+# == AST ==
+# ...AST...
+# examples/v0.la: valid La
+```
+
+### Failure example
+
+```bash
+cargo run -- parse bad.la
+# Parsing bad.la
+# [..] Formatting checks
+# [ok] Formatting checks
+# [..] Syntax parsing
+# [ok] Syntax parsing
+# [..] Name/schema resolution
+# [FAIL] Name/schema resolution
+#       unknown binding `unknown_binding`
+#
+# bad.la: invalid La
+# error: [name/schema resolution] unknown binding `unknown_binding`
+```
+
+## `la compile`
+
+Check a La file, validate it against a DuckDB catalog, and emit DuckDB SQL.
+
+```bash
+la compile --db <db.duckdb> <file.la>
+# or
+la compile <file.la> <db.duckdb>
+```
+
+### What it does
+
+- Runs the same backend-independent checks as `parse` (formatting, syntax, name/schema resolution, type/shape), printing step progress.
+- Runs **Catalog checks** against the provided DuckDB database:
+  - queries DuckDB `information_schema.columns`
+  - verifies referenced tables exist
+  - verifies declared columns exist
+  - verifies declared La types are compatible with DuckDB column types
+- Emits DuckDB SQL and prints it.
+- Writes generated SQL to `target/<source-name>.sql`, creating `target/` when
+  it does not already exist.
+
+### Arguments/flags
+
+- `--db <db.duckdb>` - DuckDB database path used for catalog/schema checks (required; can also be passed positionally).
+
+### Example
+
+```bash
+cargo run -- compile --db examples/v0.duckdb examples/v0.la
+```
+
+```text
+Compiling examples/v0.la
+[..] Formatting checks
+[ok] Formatting checks
+[..] Syntax parsing
+[ok] Syntax parsing
+[..] Name/schema resolution
+[ok] Name/schema resolution
+[..] Type/shape checks
+[ok] Type/shape checks
+[..] Catalog checks
+[ok] Catalog checks
+[..] SQL emission
+[ok] SQL emission
+
+== SQL ==
+SELECT
+    c.CUSTOMER_ID,
+    AVG(s.AMOUNT) AS AVG_AMOUNT
+FROM CUSTOMER c
+LEFT JOIN SALES s
+    ON (c.CUSTOMER_ID = s.CUSTOMER_ID)
+GROUP BY c.CUSTOMER_ID;
+```
+
+## `la run`
+
+Compile a La file and execute it against DuckDB.
+
+```bash
+la run <file.la> [db.duckdb]
+```
+
+### What it does
+
+- Runs backend-independent checks (formatting, syntax, name/schema resolution, type/shape), printing step progress.
+- Runs **Catalog checks** against the target DuckDB database.
+- Emits SQL.
+- Executes the SQL against DuckDB.
+- Prints the query result.
+- Writes generated SQL to `target/<source-name>.sql`, creating `target/` when
+  needed. Query results are printed only to the terminal.
+
+If no database path is provided, `la run` defaults to `:memory:`. For the v0 example, an in-memory database will be empty unless the required tables are created first.
+
+### Arguments
+
+- `<file.la>` - La source file to compile and run.
+- `[db.duckdb]` - optional DuckDB database path. Defaults to `:memory:`.
+
+### Example
+
+Create the sample database:
+
+```bash
+python3 examples/setup_duckdb.py examples/v0.duckdb
+```
+
+Run the query:
+
+```bash
+cargo run -- run examples/v0.la examples/v0.duckdb
+```
+
+Example output:
+
+```text
+Running examples/v0.la
+[..] Formatting checks
+[ok] Formatting checks
+[..] Syntax parsing
+[ok] Syntax parsing
+[..] Name/schema resolution
+[ok] Name/schema resolution
+[..] Type/shape checks
+[ok] Type/shape checks
+[..] Catalog checks
+[ok] Catalog checks
+[..] SQL emission
+[ok] SQL emission
+[..] Execution
+[ok] Execution
+
+== Result ==
+┌─────────────┬────────────┐
+│ CUSTOMER_ID │ AVG_AMOUNT │
+│    int32    │   double   │
+├─────────────┼────────────┤
+│           1 │       15.0 │
+│           2 │        5.0 │
+│           3 │       10.0 │
+└─────────────┴────────────┘
+```
+
+## Notes
+
+- The `.la` file describes schema declarations and query logic; the DuckDB database provides the actual table data for `run`.
+- `parse` should not require DuckDB or any backend service, making it suitable for CI.
+- Catalog/schema compatibility checks against a real DuckDB database belong in `compile`/`run`, not `parse`.
+- Multi-query files: when a file has multiple top-level query expressions, `compile`/`run` label outputs as `-- query N`.

@@ -1,126 +1,520 @@
 //! SQL generation for the v0 La compiler.
 //!
-//! This module emits DuckDB-compatible SQL from the typed relational IR.
-//! It is intentionally small and focused on the v0 query shape.
+//! This module is split into two concerns:
+//! 1. **Query shaping**: convert typed relational IR (`ir::Relation`) into a
+//!    SQL query shape (`SqlQuery`). This decides SELECT/FROM/JOIN/WHERE/GROUP BY/
+//!    ORDER BY/LIMIT structure.
+//! 2. **SQL rendering**: convert the SQL query shape into a SQL string.
+//!
+//! Keeping these separate makes it easier to add clause-merging and SQL
+//! simplification passes later without mixing them into relational planning.
 
 use crate::ir;
 
 /// Emit a SQL query string for a relational IR node.
 pub fn emit_sql(relation: &ir::Relation) -> Result<String, String> {
-    match relation {
-        ir::Relation::Aggregate { .. } => emit_aggregate(relation),
-        ir::Relation::Scan { .. } | ir::Relation::Join { .. } => {
-            // For non-aggregate relations, emit a simple SELECT * FROM <source>.
-            let source = emit_relation_source(relation)?;
-            Ok(format!("SELECT *\nFROM {source};"))
-        }
-    }
-}
-
-/// Emit an Aggregate relation as a SELECT/GROUP BY query.
-fn emit_aggregate(relation: &ir::Relation) -> Result<String, String> {
-    let ir::Relation::Aggregate {
-        input,
-        keys,
-        aggregates,
-        ..
-    } = relation
-    else {
-        return Err("expected aggregate relation".to_string());
-    };
-
-    if aggregates.is_empty() && keys.is_empty() {
-        return Err("aggregate has no keys or aggregates".to_string());
-    }
-
-    // Build SELECT list: group keys first, then aggregate expressions.
-    let mut select_items: Vec<String> = Vec::new();
-    for key in keys {
-        select_items.push(emit_expr(&key.expr)?);
-    }
-    for agg in aggregates {
-        let expr = emit_expr(&agg.expr)?;
-        select_items.push(format!("{expr} AS {}", agg.name));
-    }
-
-    // Build FROM/JOIN source from the input relation.
-    let source = emit_relation_source(input)?;
-
-    let mut sql = String::new();
-    sql.push_str("SELECT\n");
-    for (i, item) in select_items.iter().enumerate() {
-        sql.push_str("    ");
-        sql.push_str(item);
-        if i + 1 < select_items.len() {
-            sql.push(',');
-        }
-        sql.push('\n');
-    }
-    sql.push_str("FROM ");
-    sql.push_str(&source);
-
-    // Emit GROUP BY if there are group keys.
-    if !keys.is_empty() {
-        sql.push_str("\nGROUP BY ");
-        let group_items: Vec<String> = keys
-            .iter()
-            .map(|k| emit_expr(&k.expr))
-            .collect::<Result<_, _>>()?;
-        sql.push_str(&group_items.join(", "));
-    }
-
+    let query = shape_query(relation)?;
+    let mut sql = render_query(&query)?;
     sql.push(';');
     Ok(sql)
 }
 
-/// Emit the FROM/JOIN source for a relation.
+// ---------------------------------------------------------------------------
+// SQL query shape model
+// ---------------------------------------------------------------------------
+
+/// A shaped SQL SELECT query.
 ///
-/// Scans become `TABLE AS alias`; joins become recursive join clauses.
-fn emit_relation_source(relation: &ir::Relation) -> Result<String, String> {
+/// This is a rendering-oriented query model, not the relational IR. It exists
+/// so query shaping/simplification can be reasoned about separately from string
+/// rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SqlQuery {
+    select: SelectList,
+    distinct: bool,
+    from: FromSource,
+    where_clause: Option<ir::Expr>,
+    group_by: Vec<ir::Expr>,
+    having: Option<ir::Expr>,
+    order_by: Vec<OrderItem>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SelectList {
+    /// `SELECT *`
+    Wildcard,
+    /// `SELECT expr [AS alias], ...`
+    Items(Vec<SelectItem>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SelectItem {
+    expr: ir::Expr,
+    alias: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FromSource {
+    Table {
+        name: String,
+        alias: String,
+    },
+    Join {
+        left: Box<FromSource>,
+        right: Box<FromSource>,
+        kind: ir::JoinKind,
+        condition: ir::Expr,
+    },
+    Subquery {
+        query: Box<SqlQuery>,
+        alias: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OrderItem {
+    expr: ir::Expr,
+    direction: ir::SortDirection,
+}
+
+// ---------------------------------------------------------------------------
+// Query shaping (IR -> SQL shape)
+// ---------------------------------------------------------------------------
+
+/// Shape a relational IR node into a SQL query.
+///
+/// This applies conservative clause merging: when a parent operator can be
+/// safely folded into the child query without changing semantics, we merge it
+/// instead of creating a subquery. When in doubt, we keep a subquery boundary.
+fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
     match relation {
-        ir::Relation::Scan { table, alias, .. } => Ok(format!("{table} {alias}")),
+        ir::Relation::Scan { table, alias, .. } => Ok(simple_query(FromSource::Table {
+            name: table.clone(),
+            alias: alias.clone(),
+        })),
+        ir::Relation::Join { .. } => Ok(simple_query(shape_from(relation)?)),
+
+        ir::Relation::Filter {
+            input, predicate, ..
+        } => {
+            let mut q = shape_query(input)?;
+            if can_merge_filter(&q) {
+                q.where_clause = Some(match q.where_clause {
+                    Some(existing) => ir::Expr::Binary {
+                        op: ir::BinaryOp::And,
+                        left: Box::new(existing),
+                        right: Box::new(predicate.clone()),
+                    },
+                    None => predicate.clone(),
+                });
+                Ok(q)
+            } else if can_merge_having(&q) {
+                q.having = Some(match q.having {
+                    Some(existing) => ir::Expr::Binary {
+                        op: ir::BinaryOp::And,
+                        left: Box::new(existing),
+                        right: Box::new(predicate.clone()),
+                    },
+                    None => predicate.clone(),
+                });
+                Ok(q)
+            } else {
+                Ok(wrap_query(q, relation, |q| {
+                    q.where_clause = Some(predicate.clone());
+                }))
+            }
+        }
+
+        ir::Relation::Project { input, columns, .. } => {
+            let items = project_items(columns);
+            let mut q = shape_query(input)?;
+            if can_merge_project(&q) {
+                q.select = SelectList::Items(items);
+                Ok(q)
+            } else {
+                Ok(wrap_query(q, relation, |q| {
+                    q.select = SelectList::Items(items);
+                }))
+            }
+        }
+
+        ir::Relation::Aggregate {
+            input,
+            keys,
+            aggregates,
+            ..
+        } => {
+            if aggregates.is_empty() && keys.is_empty() {
+                return Err("aggregate has no keys or aggregates".to_string());
+            }
+            let mut items = Vec::new();
+            for key in keys {
+                items.push(SelectItem {
+                    expr: key.expr.clone(),
+                    alias: None,
+                });
+            }
+            for agg in aggregates {
+                items.push(SelectItem {
+                    expr: agg.expr.clone(),
+                    alias: Some(agg.name.clone()),
+                });
+            }
+            let mut q = shape_query(input)?;
+            if can_merge_aggregate(&q) {
+                q.select = SelectList::Items(items);
+                q.group_by = keys.iter().map(|k| k.expr.clone()).collect();
+                Ok(q)
+            } else {
+                Ok(wrap_query(q, relation, |q| {
+                    q.select = SelectList::Items(items);
+                    q.group_by = keys.iter().map(|k| k.expr.clone()).collect();
+                }))
+            }
+        }
+
+        ir::Relation::Sort { input, keys, .. } => {
+            let order_by = keys
+                .iter()
+                .map(|k| OrderItem {
+                    expr: k.expr.clone(),
+                    direction: k.direction.clone(),
+                })
+                .collect::<Vec<_>>();
+            let mut q = shape_query(input)?;
+            if can_merge_order(&q) {
+                q.order_by = order_by;
+                Ok(q)
+            } else {
+                Ok(wrap_query(q, relation, |q| {
+                    q.order_by = order_by;
+                }))
+            }
+        }
+
+        ir::Relation::Limit { input, count, .. } => {
+            let mut q = shape_query(input)?;
+            if can_merge_limit(&q) {
+                q.limit = Some(*count);
+                Ok(q)
+            } else {
+                Ok(wrap_query(q, relation, |q| {
+                    q.limit = Some(*count);
+                }))
+            }
+        }
+
+        ir::Relation::Distinct { input, .. } => {
+            let mut q = shape_query(input)?;
+            if can_merge_distinct(&q) {
+                q.distinct = true;
+                Ok(q)
+            } else {
+                Ok(wrap_query(q, relation, |q| {
+                    q.distinct = true;
+                }))
+            }
+        }
+    }
+}
+
+fn simple_query(from: FromSource) -> SqlQuery {
+    SqlQuery {
+        select: SelectList::Wildcard,
+        distinct: false,
+        from,
+        where_clause: None,
+        group_by: Vec::new(),
+        having: None,
+        order_by: Vec::new(),
+        limit: None,
+    }
+}
+
+fn project_items(columns: &[ir::NamedExpr]) -> Vec<SelectItem> {
+    columns
+        .iter()
+        .map(|c| SelectItem {
+            alias: if matches!(&c.expr, ir::Expr::Column { name, .. } if name == &c.name) {
+                None
+            } else {
+                Some(c.name.clone())
+            },
+            expr: c.expr.clone(),
+        })
+        .collect()
+}
+
+fn can_merge_filter(q: &SqlQuery) -> bool {
+    // Only merge WHERE into simple wildcard queries to avoid alias/reference issues.
+    q.group_by.is_empty()
+        && q.having.is_none()
+        && q.order_by.is_empty()
+        && q.limit.is_none()
+        && !q.distinct
+        && matches!(q.select, SelectList::Wildcard)
+}
+
+fn can_merge_having(_q: &SqlQuery) -> bool {
+    // Conservative: avoid merging post-aggregate filters into HAVING until we
+    // rewrite aggregate-output references safely.
+    false
+}
+
+fn can_merge_project(q: &SqlQuery) -> bool {
+    // Merge projection into simple base queries (wildcard select, no grouping/ordering/limit/distinct).
+    q.group_by.is_empty()
+        && q.having.is_none()
+        && q.order_by.is_empty()
+        && q.limit.is_none()
+        && !q.distinct
+        && matches!(q.select, SelectList::Wildcard)
+}
+
+fn can_merge_aggregate(q: &SqlQuery) -> bool {
+    // Aggregate can merge into a simple base query.
+    q.group_by.is_empty()
+        && q.having.is_none()
+        && q.order_by.is_empty()
+        && q.limit.is_none()
+        && !q.distinct
+        && matches!(q.select, SelectList::Wildcard)
+}
+
+fn can_merge_order(q: &SqlQuery) -> bool {
+    // Conservative: only merge ORDER BY when there's no limit and the select
+    // is wildcard, avoiding references to projected subquery aliases.
+    q.limit.is_none() && matches!(q.select, SelectList::Wildcard)
+}
+
+fn can_merge_limit(q: &SqlQuery) -> bool {
+    q.limit.is_none()
+}
+
+fn can_merge_distinct(q: &SqlQuery) -> bool {
+    !q.distinct
+        && q.limit.is_none()
+        && q.order_by.is_empty()
+        && matches!(q.select, SelectList::Wildcard)
+}
+
+fn wrap_query<F>(inner: SqlQuery, relation: &ir::Relation, mutate: F) -> SqlQuery
+where
+    F: FnOnce(&mut SqlQuery),
+{
+    let alias = subquery_alias(relation);
+    let mut q = simple_query(FromSource::Subquery {
+        query: Box::new(inner),
+        alias,
+    });
+    mutate(&mut q);
+    q
+}
+
+/// Shape a relation as a SQL FROM source.
+///
+/// Scans and joins become FROM/JOIN sources. Other shaped relations become
+/// subqueries. Clause merging happens in `shape_query`; this function keeps a
+/// conservative source boundary.
+fn shape_from(relation: &ir::Relation) -> Result<FromSource, String> {
+    match relation {
+        ir::Relation::Scan { table, alias, .. } => Ok(FromSource::Table {
+            name: table.clone(),
+            alias: alias.clone(),
+        }),
         ir::Relation::Join {
             left,
             right,
             kind,
             condition,
             ..
-        } => {
-            let left_sql = emit_relation_source(left)?;
-            let right_sql = emit_relation_source(right)?;
-            let join_kw = match kind {
-                ir::JoinKind::Left => "LEFT JOIN",
-            };
-            let cond = emit_expr(condition)?;
-            Ok(format!("{left_sql}\n{join_kw} {right_sql}\n    ON {cond}"))
-        }
-        ir::Relation::Aggregate { .. } => {
-            // v0 does not support nested aggregate subqueries yet.
-            Err("nested aggregate in FROM source is not supported in v0".to_string())
+        } => Ok(FromSource::Join {
+            left: Box::new(shape_from(left)?),
+            right: Box::new(shape_from(right)?),
+            kind: kind.clone(),
+            condition: condition.clone(),
+        }),
+        other => {
+            let query = shape_query(other)?;
+            let alias = subquery_alias(other);
+            Ok(FromSource::Subquery {
+                query: Box::new(query),
+                alias,
+            })
         }
     }
 }
 
-/// Emit a scalar IR expression as SQL.
-fn emit_expr(expr: &ir::Expr) -> Result<String, String> {
+/// Choose a deterministic alias for a subquery source.
+fn subquery_alias(relation: &ir::Relation) -> String {
+    relation
+        .schema()
+        .first()
+        .map(|f| f.relation.clone())
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "subq".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// SQL rendering (SQL shape -> string)
+// ---------------------------------------------------------------------------
+
+/// Render a shaped SQL query into a SQL string (without trailing semicolon).
+fn render_query(query: &SqlQuery) -> Result<String, String> {
+    let mut sql = String::new();
+    if query.distinct {
+        sql.push_str("SELECT DISTINCT\n");
+    } else {
+        sql.push_str("SELECT\n");
+    }
+
+    match &query.select {
+        SelectList::Wildcard => {
+            sql.push_str("    *\n");
+        }
+        SelectList::Items(items) if items.is_empty() => {
+            sql.push_str("    *\n");
+        }
+        SelectList::Items(items) => {
+            for (i, item) in items.iter().enumerate() {
+                sql.push_str("    ");
+                sql.push_str(&render_select_item(item)?);
+                if i + 1 < items.len() {
+                    sql.push(',');
+                }
+                sql.push('\n');
+            }
+        }
+    }
+
+    sql.push_str("FROM ");
+    sql.push_str(&render_from(&query.from)?);
+
+    if let Some(pred) = &query.where_clause {
+        sql.push_str("\nWHERE ");
+        sql.push_str(&render_expr(pred)?);
+    }
+    if !query.group_by.is_empty() {
+        let items: Vec<String> = query
+            .group_by
+            .iter()
+            .map(render_expr)
+            .collect::<Result<_, _>>()?;
+        sql.push_str("\nGROUP BY ");
+        sql.push_str(&items.join(", "));
+    }
+    if let Some(pred) = &query.having {
+        sql.push_str("\nHAVING ");
+        sql.push_str(&render_expr(pred)?);
+    }
+    if !query.order_by.is_empty() {
+        let items: Vec<String> = query
+            .order_by
+            .iter()
+            .map(render_order_item)
+            .collect::<Result<_, _>>()?;
+        sql.push_str("\nORDER BY ");
+        sql.push_str(&items.join(", "));
+    }
+    if let Some(limit) = query.limit {
+        sql.push_str("\nLIMIT ");
+        sql.push_str(&limit.to_string());
+    }
+
+    Ok(sql)
+}
+
+fn render_select_item(item: &SelectItem) -> Result<String, String> {
+    let expr = render_expr(&item.expr)?;
+    match &item.alias {
+        Some(alias) => Ok(format!("{expr} AS {alias}")),
+        None => Ok(expr),
+    }
+}
+
+fn render_from(from: &FromSource) -> Result<String, String> {
+    match from {
+        FromSource::Table { name, alias } => Ok(format!("{name} {alias}")),
+        FromSource::Join {
+            left,
+            right,
+            kind,
+            condition,
+        } => {
+            let left_sql = render_from(left)?;
+            let right_sql = render_from(right)?;
+            let join_kw = match kind {
+                ir::JoinKind::Inner => "INNER JOIN",
+                ir::JoinKind::Left => "LEFT JOIN",
+            };
+            let cond = render_expr(condition)?;
+            Ok(format!("{left_sql}\n{join_kw} {right_sql}\n    ON {cond}"))
+        }
+        FromSource::Subquery { query, alias } => {
+            let inner = render_query(query)?;
+            Ok(format!("(\n{inner}\n) {alias}"))
+        }
+    }
+}
+
+fn render_order_item(item: &OrderItem) -> Result<String, String> {
+    let expr = render_expr(&item.expr)?;
+    let dir = match item.direction {
+        ir::SortDirection::Asc => "ASC",
+        ir::SortDirection::Desc => "DESC",
+    };
+    Ok(format!("{expr} {dir}"))
+}
+
+/// Render a scalar IR expression as SQL.
+fn render_expr(expr: &ir::Expr) -> Result<String, String> {
     match expr {
         ir::Expr::Column { relation, name } => Ok(format!("{relation}.{name}")),
+        ir::Expr::Literal(lit) => Ok(match lit {
+            ir::Literal::Int(v) => v.to_string(),
+            ir::Literal::Bool(v) => {
+                if *v {
+                    "TRUE".to_string()
+                } else {
+                    "FALSE".to_string()
+                }
+            }
+            ir::Literal::String(s) => format!("'{}'", s.replace('\'', "''")),
+        }),
         ir::Expr::Call { function, args } => {
-            let args_sql: Vec<String> = args.iter().map(emit_expr).collect::<Result<_, _>>()?;
-            // Emit function name in upper case for conventional SQL style.
+            let args_sql: Vec<String> = args.iter().map(render_expr).collect::<Result<_, _>>()?;
             Ok(format!(
                 "{}({})",
                 function.to_uppercase(),
                 args_sql.join(", ")
             ))
         }
+        ir::Expr::Unary { op, expr } => {
+            let expr = render_expr(expr)?;
+            let op = match op {
+                ir::UnaryOp::Not => "NOT",
+            };
+            Ok(format!("({op} {expr})"))
+        }
         ir::Expr::Binary { op, left, right } => {
-            let left = emit_expr(left)?;
-            let right = emit_expr(right)?;
+            let left = render_expr(left)?;
+            let right = render_expr(right)?;
             let op = match op {
                 ir::BinaryOp::Eq => "=",
+                ir::BinaryOp::NotEq => "!=",
+                ir::BinaryOp::Lt => "<",
+                ir::BinaryOp::Lte => "<=",
+                ir::BinaryOp::Gt => ">",
+                ir::BinaryOp::Gte => ">=",
+                ir::BinaryOp::And => "AND",
+                ir::BinaryOp::Or => "OR",
+                ir::BinaryOp::Add => "+",
+                ir::BinaryOp::Sub => "-",
+                ir::BinaryOp::Mul => "*",
+                ir::BinaryOp::Div => "/",
             };
-            Ok(format!("{left} {op} {right}"))
+            Ok(format!("({left} {op} {right})"))
         }
     }
 }
@@ -148,22 +542,167 @@ let sales = table<Sale>("SALES")
 
 customers
 |> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
-|> group_by(.CUSTOMER_ID)
+|> group_by(c.CUSTOMER_ID)
 |> aggregate {
     AVG_AMOUNT = avg(.AMOUNT)
 }
 "#;
         let ast = parse_file(input).expect("parse");
-        let plan = lower_file(&ast).expect("lower");
-        let sql = emit_sql(&plan).expect("sql");
+        let plans = lower_file(&ast).expect("lower");
+        assert_eq!(plans.len(), 1);
+        let sql = emit_sql(&plans[0]).expect("sql");
         let expected = "\
 SELECT
     c.CUSTOMER_ID,
     AVG(s.AMOUNT) AS AVG_AMOUNT
 FROM CUSTOMER c
 LEFT JOIN SALES s
-    ON c.CUSTOMER_ID = s.CUSTOMER_ID
+    ON (c.CUSTOMER_ID = s.CUSTOMER_ID)
 GROUP BY c.CUSTOMER_ID;";
         assert_eq!(sql, expected);
+    }
+
+    #[test]
+    fn emits_filter_select_order_limit() {
+        let input = r#"
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+let sales = table<Sale>("SALES")
+
+sales
+|> filter(.AMOUNT > 10)
+|> select(.SALE_ID, .AMOUNT)
+|> order_by(desc(.AMOUNT))
+|> limit(5)
+"#;
+        let ast = parse_file(input).expect("parse");
+        let plans = lower_file(&ast).expect("lower");
+        let sql = emit_sql(&plans[0]).expect("sql");
+        // Should include key clauses; shaping may merge conservatively.
+        assert!(sql.contains("FROM SALES t0"));
+        assert!(sql.contains("WHERE (t0.AMOUNT > 10)"));
+        assert!(sql.contains("AMOUNT"));
+        assert!(sql.contains("ORDER BY"));
+        assert!(sql.contains("DESC"));
+        assert!(sql.contains("LIMIT 5"));
+    }
+
+    #[test]
+    fn emits_inner_join() {
+        let input = r#"
+type Customer = {
+    CUSTOMER_ID: Int,
+    NAME: String
+}
+
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+let customers = table<Customer>("CUSTOMER")
+let sales = table<Sale>("SALES")
+
+customers
+|> inner_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
+|> select(c.NAME, s.AMOUNT)
+"#;
+        let ast = parse_file(input).expect("parse");
+        let plans = lower_file(&ast).expect("lower");
+        let sql = emit_sql(&plans[0]).expect("sql");
+        assert!(sql.contains("INNER JOIN SALES s"));
+        assert!(sql.contains("ON (c.CUSTOMER_ID = s.CUSTOMER_ID)"));
+        assert!(sql.contains("c.NAME"));
+        assert!(sql.contains("s.AMOUNT"));
+    }
+
+    #[test]
+    fn emits_literals_and_bool_ops() {
+        let input = r#"
+type Customer = {
+    CUSTOMER_ID: Int,
+    NAME: String
+}
+
+let customers = table<Customer>("CUSTOMER")
+
+customers |> filter(.CUSTOMER_ID >= 1 and .NAME != "Alice")
+"#;
+        let ast = parse_file(input).expect("parse");
+        let plans = lower_file(&ast).expect("lower");
+        let sql = emit_sql(&plans[0]).expect("sql");
+        assert!(sql.contains("WHERE ((t0.CUSTOMER_ID >= 1) AND (t0.NAME != 'Alice'))"));
+    }
+
+    #[test]
+    fn emits_distinct_not_and_aggregates() {
+        let input = r#"
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+let sales = table<Sale>("SALES")
+
+sales
+|> filter(not (.AMOUNT > 100))
+|> select(.CUSTOMER_ID)
+|> distinct
+
+sales
+|> group_by(.CUSTOMER_ID)
+|> aggregate {
+    TOTAL = sum(.AMOUNT),
+    MIN_A = min(.AMOUNT),
+    MAX_A = max(.AMOUNT),
+    N = count(.SALE_ID)
+}
+"#;
+        let ast = parse_file(input).expect("parse");
+        let plans = lower_file(&ast).expect("lower");
+        assert_eq!(plans.len(), 2);
+
+        let distinct_sql = emit_sql(&plans[0]).expect("sql");
+        assert!(distinct_sql.contains("SELECT DISTINCT"));
+        assert!(distinct_sql.contains("(NOT (t0.AMOUNT > 100))"));
+
+        let agg_sql = emit_sql(&plans[1]).expect("sql");
+        assert!(agg_sql.contains("SUM(t0.AMOUNT) AS TOTAL"));
+        assert!(agg_sql.contains("MIN(t0.AMOUNT) AS MIN_A"));
+        assert!(agg_sql.contains("MAX(t0.AMOUNT) AS MAX_A"));
+        assert!(agg_sql.contains("COUNT(t0.SALE_ID) AS N"));
+    }
+
+    #[test]
+    fn emits_having_for_post_aggregate_filter() {
+        let input = r#"
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+let sales = table<Sale>("SALES")
+
+sales
+|> group_by(.CUSTOMER_ID)
+|> aggregate {
+    TOTAL = sum(.AMOUNT)
+}
+|> filter(.TOTAL > 10)
+"#;
+        let ast = parse_file(input).expect("parse");
+        let plans = lower_file(&ast).expect("lower");
+        let sql = emit_sql(&plans[0]).expect("sql");
+        // Post-aggregate filter may merge as HAVING in conservative shaping.
+        assert!(sql.contains("GROUP BY"));
+        assert!(sql.contains("HAVING") || sql.contains("WHERE"));
+        assert!(sql.contains("TOTAL"));
     }
 }

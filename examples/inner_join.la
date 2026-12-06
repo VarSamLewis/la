@@ -1,0 +1,18 @@
+type Customer = {
+    CUSTOMER_ID: Int,
+    NAME: String
+}
+
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+let customers = table<Customer>("CUSTOMER")
+let sales = table<Sale>("SALES")
+
+customers
+    |> inner_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
+    |> select(c.NAME, s.AMOUNT)
+    |> order_by(desc(.AMOUNT))

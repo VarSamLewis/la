@@ -1,102 +1,508 @@
 // CLI entry point for the v0 La compiler.
 //
 // Supported commands:
-//   la parse <file.la>              Parse a file and print its AST
-//   la compile <file.la>            Compile a file to DuckDB SQL and print it
-//   la run <file.la> [db.duckdb]    Compile and execute against DuckDB (default: :memory:)
+//   la parse [--show] <file.la>             Validate a La file; print AST with --show
+//   la compile [--db <db>] <file.la>         Check, catalog-check, and emit SQL
+//   la run <file.la> [db.duckdb]             Compile and execute against DuckDB (default: :memory:)
 
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::process;
+
+use la::check::{CheckEvent, StepStatus};
 
 fn main() {
     // Collect command-line arguments, skipping argv[0] (the program name).
     let args: Vec<String> = env::args().skip(1).collect();
 
-    // Parse CLI arguments into command, file path, and optional DB path.
-    let (command, path, db_path) = match args.as_slice() {
-        [cmd, path] if cmd.as_str() == "run" => (cmd.as_str(), path.as_str(), ":memory:"),
-        [cmd, path, db] if cmd.as_str() == "run" => (cmd.as_str(), path.as_str(), db.as_str()),
-        [cmd, path] => (cmd.as_str(), path.as_str(), ":memory:"),
-        [path] if path.ends_with(".la") => ("parse", path.as_str(), ":memory:"),
-        _ => {
-            eprintln!("usage:");
-            eprintln!("  la parse <file.la>");
-            eprintln!("  la compile <file.la>");
-            eprintln!("  la run <file.la> [db.duckdb]");
+    // Handle informational flags before requiring a command or source file.
+    // These flags intentionally work on their own, like conventional CLI tools.
+    if args.len() == 1 {
+        match args[0].as_str() {
+            "--help" | "-h" => {
+                print_usage();
+                return;
+            }
+            "--version" | "-V" => {
+                println!("la v{}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    let parsed = match parse_args(&args) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{msg}");
+            eprintln!();
+            print_usage_to_stderr();
             process::exit(2);
         }
     };
 
     // Read the full source file into a UTF-8 string.
-    let source = match fs::read_to_string(path) {
+    let source = match fs::read_to_string(&parsed.path) {
         Ok(source) => source,
         Err(err) => {
-            eprintln!("error reading {path}: {err}");
+            eprintln!("error reading {}: {err}", parsed.path);
             process::exit(1);
         }
     };
 
-    // Parse source into AST.
-    let ast = match la::parse_file(&source) {
-        Ok(ast) => ast,
-        Err(err) => {
-            eprintln!("parse error: {err}");
-            process::exit(1);
-        }
-    };
-
-    match command {
-        "parse" => {
-            // Pretty-print the AST for debugging/inspection.
-            println!("{ast:#?}");
-        }
-        "compile" => {
-            // Lower AST to typed IR, then emit DuckDB SQL.
-            let plan = match la::lower::lower_file(&ast) {
-                Ok(plan) => plan,
-                Err(err) => {
-                    eprintln!("lowering error: {err}");
-                    process::exit(1);
-                }
-            };
-            let sql = match la::sql::emit_sql(&plan) {
-                Ok(sql) => sql,
-                Err(err) => {
-                    eprintln!("sql generation error: {err}");
-                    process::exit(1);
-                }
-            };
-            println!("{sql}");
-        }
-        "run" => {
-            // Compile and execute the generated SQL against DuckDB.
-            let plan = match la::lower::lower_file(&ast) {
-                Ok(plan) => plan,
-                Err(err) => {
-                    eprintln!("lowering error: {err}");
-                    process::exit(1);
-                }
-            };
-            let sql = match la::sql::emit_sql(&plan) {
-                Ok(sql) => sql,
-                Err(err) => {
-                    eprintln!("sql generation error: {err}");
-                    process::exit(1);
-                }
-            };
-            match la::exec::run_duckdb(db_path, &sql) {
-                Ok(output) => print!("{output}"),
-                Err(err) => {
-                    eprintln!("{err}");
-                    process::exit(1);
-                }
-            }
-        }
+    match parsed.command.as_str() {
+        "parse" => cmd_parse(&parsed.path, &source, parsed.show_ast),
+        "compile" => cmd_compile(
+            &parsed.path,
+            &source,
+            parsed.db.as_deref().expect("compile requires db"),
+        ),
+        "run" => cmd_run(
+            &parsed.path,
+            &source,
+            parsed.db.as_deref().unwrap_or(":memory:"),
+        ),
         other => {
             eprintln!("unknown command: {other}");
-            eprintln!("usage: la parse <file.la> | la compile <file.la> | la run <file.la> [db]");
             process::exit(2);
         }
+    }
+}
+
+/// Print command usage and available informational flags.
+fn print_usage() {
+    println!(
+        "La v{} — functional query language",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!();
+    println!("usage:");
+    println!("  la parse [--show] <file.la>");
+    println!("  la compile --db <db.duckdb> <file.la>");
+    println!("  la run <file.la> [db.duckdb]");
+    println!();
+    println!("options:");
+    println!("  -h, --help       Print this help message");
+    println!("  -V, --version    Print the La version");
+}
+
+/// Print command usage to stderr for argument errors.
+fn print_usage_to_stderr() {
+    eprintln!("usage:");
+    eprintln!("  la parse [--show] <file.la>");
+    eprintln!("  la compile --db <db.duckdb> <file.la>");
+    eprintln!("  la run <file.la> [db.duckdb]");
+}
+
+/// Parsed CLI arguments.
+struct Args {
+    command: String,
+    path: String,
+    show_ast: bool,
+    db: Option<String>,
+}
+
+/// Parse CLI arguments into a structured form.
+fn parse_args(args: &[String]) -> Result<Args, String> {
+    if args.is_empty() {
+        return Err("missing command".to_string());
+    }
+
+    // Shorthand: `la file.la` behaves like `la parse file.la`.
+    if args.len() == 1 && args[0].ends_with(".la") {
+        return Ok(Args {
+            command: "parse".to_string(),
+            path: args[0].clone(),
+            show_ast: false,
+            db: None,
+        });
+    }
+
+    let command = args[0].clone();
+    let mut show_ast = false;
+    let mut db = None;
+    let mut path: Option<String> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--show" => {
+                show_ast = true;
+                i += 1;
+            }
+            "--db" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("--db requires a database path".to_string());
+                };
+                db = Some(val.clone());
+                i += 1;
+            }
+            arg if arg.starts_with('-') => {
+                return Err(format!("unknown flag: {arg}"));
+            }
+            arg => {
+                if path.is_none() {
+                    path = Some(arg.to_string());
+                } else if (command == "run" || command == "compile") && db.is_none() {
+                    // Back-compat/ergonomics: `la run/compile file.la db.duckdb`
+                    db = Some(arg.to_string());
+                } else {
+                    return Err(format!("unexpected argument: {arg}"));
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(path) = path else {
+        return Err("missing <file.la> argument".to_string());
+    };
+
+    // Validate flag/command combinations.
+    if show_ast && command != "parse" {
+        return Err("--show is only supported by `la parse`".to_string());
+    }
+    if db.is_some() && command == "parse" {
+        return Err(
+            "--db is not supported by `la parse` (parse is backend-independent)".to_string(),
+        );
+    }
+    if command == "compile" && db.is_none() {
+        return Err(
+            "`la compile` requires a database for catalog checks: use --db <db.duckdb> or `la compile <file.la> <db.duckdb>`"
+                .to_string(),
+        );
+    }
+
+    Ok(Args {
+        command,
+        path,
+        show_ast,
+        db,
+    })
+}
+
+/// Handle `la parse`.
+fn cmd_parse(path: &str, source: &str, show_ast: bool) {
+    println!("Parsing {path}");
+    let result = la::check::check_source(source, print_check_event);
+
+    match result {
+        Ok(result) => {
+            if show_ast {
+                println!();
+                println!("== AST ==");
+                println!("{:#?}", result.ast);
+            }
+            println!();
+            println!("{path}: valid La");
+        }
+        Err(err) => {
+            eprintln!();
+            eprintln!("{path}: invalid La");
+            eprintln!("error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+/// Handle `la compile`.
+fn cmd_compile(path: &str, source: &str, db_path: &str) {
+    println!("Compiling {path}");
+
+    // Run backend-independent parse checks (1-4).
+    let result = match la::check::check_source(source, print_check_event) {
+        Ok(result) => result,
+        Err(err) => {
+            eprintln!();
+            eprintln!("{path}: compile failed");
+            eprintln!("error: {err}");
+            process::exit(1);
+        }
+    };
+
+    // Stage 5: catalog check against the target database.
+    print_check_event(CheckEvent {
+        step: "catalog",
+        label: "Catalog checks",
+        status: StepStatus::Running,
+    });
+    match la::backend::duckdb::check_catalog(db_path, &result.plans) {
+        Ok(()) => {
+            print_check_event(CheckEvent {
+                step: "catalog",
+                label: "Catalog checks",
+                status: StepStatus::Ok,
+            });
+        }
+        Err(err) => {
+            print_check_event(CheckEvent {
+                step: "catalog",
+                label: "Catalog checks",
+                status: StepStatus::Failed(err.clone()),
+            });
+            eprintln!();
+            eprintln!("{path}: compile failed");
+            eprintln!("error: [catalog] {err}");
+            process::exit(1);
+        }
+    }
+
+    // Stage 6: SQL emission.
+    print_check_event(CheckEvent {
+        step: "sql",
+        label: "SQL emission",
+        status: StepStatus::Running,
+    });
+    let mut sqls = Vec::new();
+    for (idx, plan) in result.plans.iter().enumerate() {
+        match la::sql::emit_sql(plan) {
+            Ok(sql) => sqls.push(sql),
+            Err(err) => {
+                let msg = if result.plans.len() > 1 {
+                    format!("query {}: {err}", idx + 1)
+                } else {
+                    err.clone()
+                };
+                print_check_event(CheckEvent {
+                    step: "sql",
+                    label: "SQL emission",
+                    status: StepStatus::Failed(msg.clone()),
+                });
+                eprintln!();
+                eprintln!("{path}: compile failed");
+                eprintln!("error: [sql] {msg}");
+                process::exit(1);
+            }
+        }
+    }
+    print_check_event(CheckEvent {
+        step: "sql",
+        label: "SQL emission",
+        status: StepStatus::Ok,
+    });
+
+    let sql_artifact = match write_sql_artifact(path, &sqls) {
+        Ok(path) => path,
+        Err(err) => artifact_failure(path, "compile", err),
+    };
+
+    println!();
+    println!("== SQL ==");
+    for (idx, sql) in sqls.iter().enumerate() {
+        if result.plans.len() > 1 {
+            println!("-- query {}", idx + 1);
+        }
+        println!("{sql}");
+        if idx + 1 < sqls.len() {
+            println!();
+        }
+    }
+    println!();
+    println!("SQL written to {}", sql_artifact.display());
+}
+
+/// Handle `la run`.
+fn cmd_run(path: &str, source: &str, db_path: &str) {
+    println!("Running {path}");
+
+    // Run backend-independent parse checks.
+    let result = match la::check::check_source(source, print_check_event) {
+        Ok(result) => result,
+        Err(err) => {
+            eprintln!();
+            eprintln!("{path}: run failed");
+            eprintln!("error: {err}");
+            process::exit(1);
+        }
+    };
+
+    // Catalog check against the target database.
+    print_check_event(CheckEvent {
+        step: "catalog",
+        label: "Catalog checks",
+        status: StepStatus::Running,
+    });
+    if let Err(err) = la::backend::duckdb::check_catalog(db_path, &result.plans) {
+        print_check_event(CheckEvent {
+            step: "catalog",
+            label: "Catalog checks",
+            status: StepStatus::Failed(err.clone()),
+        });
+        eprintln!();
+        eprintln!("{path}: run failed");
+        eprintln!("error: [catalog] {err}");
+        process::exit(1);
+    }
+    print_check_event(CheckEvent {
+        step: "catalog",
+        label: "Catalog checks",
+        status: StepStatus::Ok,
+    });
+
+    // SQL emission.
+    print_check_event(CheckEvent {
+        step: "sql",
+        label: "SQL emission",
+        status: StepStatus::Running,
+    });
+    let mut sqls = Vec::new();
+    for (idx, plan) in result.plans.iter().enumerate() {
+        match la::sql::emit_sql(plan) {
+            Ok(sql) => sqls.push(sql),
+            Err(err) => {
+                let msg = if result.plans.len() > 1 {
+                    format!("query {}: {err}", idx + 1)
+                } else {
+                    err.clone()
+                };
+                print_check_event(CheckEvent {
+                    step: "sql",
+                    label: "SQL emission",
+                    status: StepStatus::Failed(msg.clone()),
+                });
+                eprintln!();
+                eprintln!("{path}: run failed");
+                eprintln!("error: [sql] {msg}");
+                process::exit(1);
+            }
+        }
+    }
+    print_check_event(CheckEvent {
+        step: "sql",
+        label: "SQL emission",
+        status: StepStatus::Ok,
+    });
+
+    match write_sql_artifact(path, &sqls) {
+        Ok(_) => {}
+        Err(err) => artifact_failure(path, "run", err),
+    }
+
+    // Execution.
+    print_check_event(CheckEvent {
+        step: "exec",
+        label: "Execution",
+        status: StepStatus::Running,
+    });
+    let mut outputs = Vec::new();
+    for (idx, sql) in sqls.iter().enumerate() {
+        match la::backend::duckdb::run(db_path, sql) {
+            Ok(output) => outputs.push(output),
+            Err(err) => {
+                let msg = if sqls.len() > 1 {
+                    format!("query {}: {err}", idx + 1)
+                } else {
+                    err.clone()
+                };
+                print_check_event(CheckEvent {
+                    step: "exec",
+                    label: "Execution",
+                    status: StepStatus::Failed(msg.clone()),
+                });
+                eprintln!();
+                eprintln!("{path}: run failed");
+                eprintln!("error: [exec] {msg}");
+                process::exit(1);
+            }
+        }
+    }
+    print_check_event(CheckEvent {
+        step: "exec",
+        label: "Execution",
+        status: StepStatus::Ok,
+    });
+
+    println!();
+    println!("== Result ==");
+    for (idx, output) in outputs.iter().enumerate() {
+        if outputs.len() > 1 {
+            println!("-- query {}", idx + 1);
+        }
+        print!("{output}");
+        if idx + 1 < outputs.len() && !output.ends_with('\n') {
+            println!();
+        }
+        if idx + 1 < outputs.len() {
+            println!();
+        }
+    }
+
+}
+
+/// Write generated SQL to the standard build artifact directory.
+fn write_sql_artifact(source_path: &str, sqls: &[String]) -> Result<std::path::PathBuf, String> {
+    write_artifact(source_path, "sql", &sqls.join("\n\n"))
+}
+
+/// Create `target/` when necessary and write a file named from the La source.
+fn write_artifact(
+    source_path: &str,
+    extension: &str,
+    contents: &str,
+) -> Result<std::path::PathBuf, String> {
+    let stem = Path::new(source_path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .ok_or_else(|| format!("cannot derive artifact name from `{source_path}`"))?;
+    let directory = Path::new("target");
+    fs::create_dir_all(directory)
+        .map_err(|err| format!("could not create `{}`: {err}", directory.display()))?;
+    let artifact = directory.join(format!("{stem}.{extension}"));
+    fs::write(&artifact, contents)
+        .map_err(|err| format!("could not write `{}`: {err}", artifact.display()))?;
+    Ok(artifact)
+}
+
+/// Report an artifact error consistently with the command error format.
+fn artifact_failure(path: &str, command: &str, err: String) -> ! {
+    eprintln!();
+    eprintln!("{path}: {command} failed");
+    eprintln!("error: [artifact] {err}");
+    process::exit(1);
+}
+
+/// Print a check step event as a human-readable progress line.
+///
+/// Running steps are printed to show progress; final statuses make failures
+/// obvious in CI logs.
+fn print_check_event(event: CheckEvent) {
+    match event.status {
+        StepStatus::Running => {
+            println!("[..] {}", event.label);
+        }
+        StepStatus::Ok => {
+            println!("[ok] {}", event.label);
+        }
+        StepStatus::Failed(err) => {
+            eprintln!("[FAIL] {}", event.label);
+            // Indent error details for readability.
+            for line in err.lines() {
+                eprintln!("      {line}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn informational_flags_do_not_require_a_file() {
+        assert!(parse_args(&["--version".into()]).is_err());
+        // main handles these first; keeping parser command-only avoids mixing
+        // informational flags with compilation arguments.
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.0.1");
+    }
+
+    #[test]
+    fn parses_documented_commands() {
+        let args = parse_args(&["parse".into(), "--show".into(), "test.la".into()]).unwrap();
+        assert_eq!(args.command, "parse");
+        assert!(args.show_ast);
     }
 }

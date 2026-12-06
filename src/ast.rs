@@ -91,6 +91,9 @@ pub enum Expr {
     /// An integer literal, e.g. `42`.
     Int(i64),
 
+    /// A boolean literal, e.g. `true` or `false`.
+    Bool(bool),
+
     /// An unqualified column reference in pipeline context, e.g. `.AMOUNT`.
     ColumnRef(String),
 
@@ -120,6 +123,9 @@ pub enum Expr {
         /// Argument expressions passed to the function.
         args: Vec<Expr>,
     },
+
+    /// A unary operator expression, e.g. `not .ACTIVE`.
+    Unary { op: UnaryOp, expr: Box<Expr> },
 
     /// A binary operator expression, e.g. `c.CUSTOMER_ID == s.CUSTOMER_ID`.
     Binary {
@@ -166,11 +172,27 @@ pub enum Expr {
     },
 }
 
+/// Supported unary operators.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnaryOp {
+    Not,
+}
+
 /// Supported binary operators in v0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BinaryOp {
-    /// Equality comparison (`==`).
     Eq,
+    NotEq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    And,
+    Or,
+    Add,
+    Sub,
+    Mul,
+    Div,
 }
 
 /// One step in a pipeline.

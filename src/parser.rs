@@ -9,7 +9,7 @@
 //! - On backtracking errors, Winnow combinators like `alt` can restore input and
 //!   try another branch.
 
-use winnow::ascii::{digit1, multispace0, multispace1};
+use winnow::ascii::digit1;
 use winnow::combinator::{alt, delimited, opt, peek, preceded, repeat, separated, terminated};
 use winnow::error::ContextError;
 use winnow::prelude::*;
@@ -22,29 +22,77 @@ use crate::ast::{
 /// Parse a complete La source file into an AST.
 ///
 /// This is the public entry point used by the CLI and tests.
-/// It returns `Err(String)` on parse failure for a simple v0 API.
+/// Returns a human-readable error with line/column on failure.
 pub fn parse_file(input: &str) -> Result<File, String> {
-    // Winnow parsers operate on a mutable input slice reference.
-    let mut input = input;
-    // Parse the file and convert Winnow's error type into a plain string.
-    file.parse_next(&mut input).map_err(|e| e.to_string())
-}
+    let mut remaining = input;
+    let mut items = Vec::new();
 
-/// Parse an entire file: optional leading whitespace, zero or more items, then EOF.
-fn file(input: &mut &str) -> ModalResult<File> {
-    // Parse zero or more items. Each item may be followed by whitespace/newlines.
-    let items = preceded(ws, repeat(0.., terminated(item, ws))).parse_next(input)?;
+    // Skip leading whitespace/comments if any (v0: only whitespace).
+    let _ = ws.parse_next(&mut remaining);
 
-    // Consume any trailing whitespace.
-    let _ = ws.parse_next(input)?;
+    // Parse items one by one so we can report the position of the first failure.
+    while !remaining.trim().is_empty() {
+        let before = remaining;
+        match terminated(item, ws).parse_next(&mut remaining) {
+            Ok(parsed) => items.push(parsed),
+            Err(_) => {
+                // Report error at the position where this item started/failed.
+                let offset = input.len().saturating_sub(before.len());
+                let (line, col) = offset_to_line_col(input, offset);
+                let line_text = input.lines().nth(line.saturating_sub(1)).unwrap_or("");
+                let caret_pad = " ".repeat(col.saturating_sub(1));
 
-    // If anything remains unparsed, treat it as an error so we don't silently
-    // accept partial input.
-    if !input.is_empty() {
-        return Err(winnow::error::ErrMode::Backtrack(ContextError::new()));
+                // Try to get a more specific error by parsing the item alone.
+                let mut attempt = before;
+                let detail = match item.parse_next(&mut attempt) {
+                    Ok(_) => {
+                        if attempt.trim().is_empty() {
+                            "unexpected parse state".to_string()
+                        } else {
+                            "unexpected trailing input after a valid item".to_string()
+                        }
+                    }
+                    Err(_) => {
+                        // Give a helpful message based on common cases.
+                        if before.trim_start().starts_with("type") {
+                            "invalid type declaration (expected `type Name = { field: Type, ... }`)"
+                                .to_string()
+                        } else if before.trim_start().starts_with("let") {
+                            "invalid let binding (expected `let name = <expr>`)".to_string()
+                        } else if before.trim().is_empty() {
+                            "unexpected end of input".to_string()
+                        } else {
+                            "invalid expression or top-level item".to_string()
+                        }
+                    }
+                };
+
+                return Err(format!(
+                    "syntax error at line {line}, column {col}\n  {line_text}\n  {caret_pad}^\n  {detail}"
+                ));
+            }
+        }
     }
 
     Ok(File { items })
+}
+
+/// Convert a byte offset into 1-based (line, column).
+fn offset_to_line_col(input: &str, offset: usize) -> (usize, usize) {
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (i, ch) in input.char_indices() {
+        if i >= offset {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
 }
 
 /// Parse a top-level item.
@@ -254,35 +302,140 @@ fn lambda(input: &mut &str) -> ModalResult<Expr> {
     })
 }
 
-/// Parse a simple expression with optional binary operator.
-///
-/// v0 only supports `==` and parses it in a simple right-recursive form.
-/// This is sufficient for the current syntax and can be replaced by a proper
-/// precedence parser when more operators are added.
+/// Parse an expression with binary operators (precedence-climbing layers).
 fn simple_expr(input: &mut &str) -> ModalResult<Expr> {
-    // Parse the left/primary operand first.
-    let left = primary_expr.parse_next(input)?;
-    let _ = ws.parse_next(input)?;
+    or_expr(input)
+}
 
-    // If we see a binary operator, parse the right-hand side recursively.
-    if let Some(op) = opt(binary_op).parse_next(input)? {
+fn or_expr(input: &mut &str) -> ModalResult<Expr> {
+    let mut left = and_expr(input)?;
+    loop {
         let _ = ws.parse_next(input)?;
-        let right = simple_expr.parse_next(input)?;
-        Ok(Expr::Binary {
+        if keyword_boundary_peek(input, "or") {
+            let _ = keyword_boundary(input, "or")?;
+            let _ = ws.parse_next(input)?;
+            let right = and_expr(input)?;
+            left = Expr::Binary {
+                left: Box::new(left),
+                op: BinaryOp::Or,
+                right: Box::new(right),
+            };
+        } else {
+            break;
+        }
+    }
+    Ok(left)
+}
+
+fn and_expr(input: &mut &str) -> ModalResult<Expr> {
+    let mut left = cmp_expr(input)?;
+    loop {
+        let _ = ws.parse_next(input)?;
+        if keyword_boundary_peek(input, "and") {
+            let _ = keyword_boundary(input, "and")?;
+            let _ = ws.parse_next(input)?;
+            let right = cmp_expr(input)?;
+            left = Expr::Binary {
+                left: Box::new(left),
+                op: BinaryOp::And,
+                right: Box::new(right),
+            };
+        } else {
+            break;
+        }
+    }
+    Ok(left)
+}
+
+fn cmp_expr(input: &mut &str) -> ModalResult<Expr> {
+    let mut left = add_expr(input)?;
+    let _ = ws.parse_next(input)?;
+    if let Some(op) = opt(cmp_op).parse_next(input)? {
+        let _ = ws.parse_next(input)?;
+        let right = add_expr(input)?;
+        left = Expr::Binary {
             left: Box::new(left),
             op,
             right: Box::new(right),
-        })
-    } else {
-        Ok(left)
+        };
     }
+    Ok(left)
 }
 
-/// Parse a binary operator.
-///
-/// Only equality is supported in v0.
-fn binary_op(input: &mut &str) -> ModalResult<BinaryOp> {
-    "==".value(BinaryOp::Eq).parse_next(input)
+fn add_expr(input: &mut &str) -> ModalResult<Expr> {
+    let mut left = mul_expr(input)?;
+    loop {
+        let _ = ws.parse_next(input)?;
+        let op = if input.starts_with('+') {
+            Some(BinaryOp::Add)
+        } else if input.starts_with('-') && !input.starts_with("->") {
+            Some(BinaryOp::Sub)
+        } else {
+            None
+        };
+        let Some(op) = op else { break };
+        // consume the operator char
+        let _ = take_while(1..=1, |_| true).parse_next(input)?;
+        let _ = ws.parse_next(input)?;
+        let right = mul_expr(input)?;
+        left = Expr::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+    }
+    Ok(left)
+}
+
+fn mul_expr(input: &mut &str) -> ModalResult<Expr> {
+    let mut left = unary_expr(input)?;
+    loop {
+        let _ = ws.parse_next(input)?;
+        let op = if input.starts_with('*') {
+            Some(BinaryOp::Mul)
+        } else if input.starts_with('/') {
+            Some(BinaryOp::Div)
+        } else {
+            None
+        };
+        let Some(op) = op else { break };
+        let _ = take_while(1..=1, |_| true).parse_next(input)?;
+        let _ = ws.parse_next(input)?;
+        let right = unary_expr(input)?;
+        left = Expr::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+    }
+    Ok(left)
+}
+
+fn unary_expr(input: &mut &str) -> ModalResult<Expr> {
+    let _ = ws.parse_next(input)?;
+    if keyword_boundary_peek(input, "not") {
+        let _ = keyword_boundary(input, "not")?;
+        let _ = ws.parse_next(input)?;
+        let expr = unary_expr(input)?;
+        return Ok(Expr::Unary {
+            op: crate::ast::UnaryOp::Not,
+            expr: Box::new(expr),
+        });
+    }
+    primary_expr(input)
+}
+
+/// Parse a comparison operator.
+fn cmp_op(input: &mut &str) -> ModalResult<BinaryOp> {
+    alt((
+        "==".value(BinaryOp::Eq),
+        "!=".value(BinaryOp::NotEq),
+        "<=".value(BinaryOp::Lte),
+        ">=".value(BinaryOp::Gte),
+        "<".value(BinaryOp::Lt),
+        ">".value(BinaryOp::Gt),
+    ))
+    .parse_next(input)
 }
 
 /// Parse a primary expression.
@@ -293,6 +446,7 @@ fn primary_expr(input: &mut &str) -> ModalResult<Expr> {
     alt((
         column_ref,
         table_expr,
+        bool_lit,
         call_expr,
         qualified_or_ident,
         string_lit,
@@ -300,6 +454,19 @@ fn primary_expr(input: &mut &str) -> ModalResult<Expr> {
         paren_expr,
     ))
     .parse_next(input)
+}
+
+/// Parse a boolean literal.
+fn bool_lit(input: &mut &str) -> ModalResult<Expr> {
+    if keyword_boundary_peek(input, "true") {
+        let _ = keyword_boundary(input, "true")?;
+        return Ok(Expr::Bool(true));
+    }
+    if keyword_boundary_peek(input, "false") {
+        let _ = keyword_boundary(input, "false")?;
+        return Ok(Expr::Bool(false));
+    }
+    Err(winnow::error::ErrMode::Backtrack(ContextError::new()))
 }
 
 /// Parse a parenthesized expression: `(expr)`.
@@ -404,7 +571,7 @@ fn ident(input: &mut &str) -> ModalResult<String> {
         take_while(0.., |c: char| c.is_ascii_alphanumeric() || c == '_'),
     )
         .take()
-        .verify(|s: &str| s != "let" && s != "type")
+        .verify(|s: &str| !matches!(s, "let" | "type" | "true" | "false" | "and" | "or" | "not"))
         .map(|s: &str| s.to_string())
         .parse_next(input)
 }
@@ -413,9 +580,7 @@ fn ident(input: &mut &str) -> ModalResult<String> {
 ///
 /// This prevents `let` from matching the prefix of `letter`, etc.
 fn keyword_boundary(input: &mut &str, kw: &'static str) -> ModalResult<&'static str> {
-    // Consume the exact keyword literal.
     literal(kw).parse_next(input)?;
-    // If the next char would continue an identifier, this is not the keyword.
     if let Some(c) = input.chars().next() {
         if c.is_ascii_alphanumeric() || c == '_' {
             return Err(winnow::error::ErrMode::Backtrack(ContextError::new()));
@@ -424,14 +589,48 @@ fn keyword_boundary(input: &mut &str, kw: &'static str) -> ModalResult<&'static 
     Ok(kw)
 }
 
-/// Consume zero or more whitespace characters (spaces, tabs, newlines).
-fn ws(input: &mut &str) -> ModalResult<()> {
-    multispace0.void().parse_next(input)
+/// Check if a keyword appears at the current position with a word boundary.
+fn keyword_boundary_peek(input: &str, kw: &str) -> bool {
+    if !input.starts_with(kw) {
+        return false;
+    }
+    match input[kw.len()..].chars().next() {
+        Some(c) if c.is_ascii_alphanumeric() || c == '_' => false,
+        _ => true,
+    }
 }
 
-/// Consume one or more whitespace characters.
+/// Consume whitespace and line comments. Comments begin with `//` and extend
+/// to the end of the line; they are accepted wherever ordinary whitespace is.
+fn ws(input: &mut &str) -> ModalResult<()> {
+    consume_ws(input, false)
+}
+
+/// Consume at least one whitespace character or comment.
 fn ws1(input: &mut &str) -> ModalResult<()> {
-    multispace1.void().parse_next(input)
+    consume_ws(input, true)
+}
+
+fn consume_ws(input: &mut &str, required: bool) -> ModalResult<()> {
+    let original = *input;
+    loop {
+        let before = *input;
+        let trimmed = input.trim_start_matches(char::is_whitespace);
+        *input = trimmed;
+        if let Some(rest) = input.strip_prefix("//") {
+            *input = match rest.find('\n') {
+                Some(index) => &rest[index + 1..],
+                None => "",
+            };
+        }
+        if *input == before {
+            break;
+        }
+    }
+    if required && input.len() == original.len() {
+        return Err(winnow::error::ErrMode::Backtrack(ContextError::new()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -474,9 +673,72 @@ let sales = table<Sale>("SALES")
 
 customers
 |> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
-|> group_by(.CUSTOMER_ID)
+|> group_by(c.CUSTOMER_ID)
 |> aggregate {
     AVG_AMOUNT = avg(.AMOUNT)
+}
+"#;
+        let result = parse_file(input);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn parse_expanded_pipeline_steps() {
+        let input = r#"
+type Sale = {
+    SALE_ID: Int,
+    AMOUNT: Decimal
+}
+
+let sales = table<Sale>("SALES")
+
+sales
+|> filter(.AMOUNT > 10 and .AMOUNT < 100)
+|> select(.SALE_ID, .AMOUNT)
+|> order_by(desc(.AMOUNT), asc(.SALE_ID))
+|> limit(5)
+"#;
+        let result = parse_file(input);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn parse_inner_join_and_literals() {
+        let input = r#"
+type Customer = {
+    CUSTOMER_ID: Int,
+    NAME: String
+}
+
+let customers = table<Customer>("CUSTOMER")
+
+customers
+|> filter(.NAME != "Alice" and true)
+|> inner_join(customers, (a, b) -> a.CUSTOMER_ID == b.CUSTOMER_ID)
+"#;
+        let result = parse_file(input);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn parse_distinct_not_and_aggs() {
+        let input = r#"
+type Sale = {
+    SALE_ID: Int,
+    AMOUNT: Decimal
+}
+
+let sales = table<Sale>("SALES")
+
+sales
+|> filter(not (.AMOUNT > 10))
+|> distinct
+
+sales
+|> group_by(.SALE_ID)
+|> aggregate {
+    TOTAL = sum(.AMOUNT),
+    N = count(.SALE_ID)
 }
 "#;
         let result = parse_file(input);

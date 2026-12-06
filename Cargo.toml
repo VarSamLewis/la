@@ -1,7 +1,18 @@
 [package]
 name = "la"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 
+[features]
+# Normal development uses duckdb-rs's linked/downloaded library mode, avoiding
+# a compile of the DuckDB C++ source tree.
+default = ["duckdb-system"]
+duckdb-backend = ["dep:duckdb"]
+# Compiles DuckDB's C++ source tree for a self-contained build.
+duckdb-bundled = ["duckdb-backend", "duckdb/bundled"]
+# Links/downloads DuckDB's shared library. This is the default backend.
+duckdb-system = ["duckdb-backend"]
+
 [dependencies]
+duckdb = { version = "1.20001.0", optional = true }
 winnow = "1.0.5"

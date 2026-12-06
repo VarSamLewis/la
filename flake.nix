@@ -31,7 +31,9 @@
             pkg-config
             cmake
 
-            # Database/backend dependencies
+            # DuckDB CLI is useful for inspecting local databases. The Rust
+            # default backend is bundled; linked backend development can use
+            # this shell's C++ runtime.
             duckdb
 
             # Useful CLI tools
@@ -40,6 +42,9 @@
 
           env = {
             RUST_BACKTRACE = "1";
+            # duckdb-rs's non-bundled mode links a downloaded/shared DuckDB
+            # library, which needs the Nix C++ runtime at execution time.
+            LD_LIBRARY_PATH = "${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc ]}";
           };
 
           shellHook = ''

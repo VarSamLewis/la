@@ -1,0 +1,21 @@
+type Customer = {
+    CUSTOMER_ID: Int,
+    NAME: String
+}
+
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+let customers = table<Customer>("CUSTOMER")
+let sales = table<Sale>("SALES")
+
+customers
+    |> filter(.CUSTOMER_ID >= 2 and .NAME != "Alice")
+    |> select(.CUSTOMER_ID, .NAME)
+
+sales
+    |> filter(.AMOUNT > 5)
+    |> order_by(asc(.SALE_ID))

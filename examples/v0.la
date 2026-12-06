@@ -13,8 +13,8 @@ let customers = table<Customer>("CUSTOMER")
 let sales = table<Sale>("SALES")
 
 customers
-|> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
-|> group_by(.CUSTOMER_ID)
-|> aggregate {
-    AVG_AMOUNT = avg(.AMOUNT)
-}
+    |> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
+    |> group_by(c.CUSTOMER_ID)
+    |> aggregate {
+        AVG_AMOUNT = avg(.AMOUNT)
+    }

@@ -1,0 +1,3 @@
+[alias]
+# Self-contained distribution build: compiles DuckDB's C++ source tree.
+run-bundled = "run --features duckdb-bundled --"

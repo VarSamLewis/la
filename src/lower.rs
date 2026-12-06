@@ -9,15 +9,14 @@ use std::collections::HashMap;
 use crate::ast;
 use crate::ir;
 
-/// Lower a parsed file into a single relational query.
+/// Lower a parsed file into one or more relational queries.
 ///
-/// v0 assumption: the file contains type declarations, let bindings, and a final
-/// expression that produces the query. The last expression in the file is lowered
-/// as the result.
-pub fn lower_file(file: &ast::File) -> Result<ir::Relation, String> {
+/// Top-level expressions produce output queries in source order. Type declarations
+/// and let bindings contribute to the environment but do not produce outputs.
+pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     let mut types: HashMap<String, Vec<ir::Field>> = HashMap::new();
     let mut bindings: HashMap<String, ir::Relation> = HashMap::new();
-    let mut last_relation: Option<ir::Relation> = None;
+    let mut plans = Vec::new();
     let mut alias_counter = 0usize;
 
     for item in &file.items {
@@ -32,12 +31,16 @@ pub fn lower_file(file: &ast::File) -> Result<ir::Relation, String> {
             }
             ast::Item::Expr(expr) => {
                 let rel = lower_expr(expr, &types, &bindings, &mut alias_counter)?;
-                last_relation = Some(rel);
+                plans.push(rel);
             }
         }
     }
 
-    last_relation.ok_or_else(|| "file does not contain a query expression".to_string())
+    if plans.is_empty() {
+        return Err("file does not contain a query expression".to_string());
+    }
+
+    Ok(plans)
 }
 
 /// Lower a type declaration into an IR schema template.
@@ -123,51 +126,72 @@ fn lower_step(
     alias_counter: &mut usize,
 ) -> Result<ir::Relation, String> {
     match step.name.as_str() {
-        "left_join" => lower_left_join(input, step, types, bindings, alias_counter),
+        "left_join" => lower_join(
+            input,
+            step,
+            types,
+            bindings,
+            alias_counter,
+            ir::JoinKind::Left,
+        ),
+        "inner_join" | "join" => lower_join(
+            input,
+            step,
+            types,
+            bindings,
+            alias_counter,
+            ir::JoinKind::Inner,
+        ),
         "group_by" => lower_group_by(input, step),
         "aggregate" => lower_aggregate(input, step),
+        "filter" | "where" | "having" => lower_filter(input, step),
+        "select" | "project" => lower_select(input, step),
+        "order_by" | "sort" => lower_sort(input, step),
+        "limit" => lower_limit(input, step),
+        "distinct" => lower_distinct(input, step),
         other => Err(format!("unknown pipeline step `{other}`")),
     }
 }
 
-/// Lower a `left_join(right, (l, r) -> condition)` step.
-fn lower_left_join(
+/// Lower a join step: `left_join(right, (l, r) -> condition)`, `inner_join(...)`, etc.
+fn lower_join(
     left: ir::Relation,
     step: &ast::PipelineStep,
     types: &HashMap<String, Vec<ir::Field>>,
     bindings: &HashMap<String, ir::Relation>,
     alias_counter: &mut usize,
+    kind: ir::JoinKind,
 ) -> Result<ir::Relation, String> {
     if step.args.len() != 2 {
-        return Err("left_join expects 2 arguments: right relation and join lambda".to_string());
+        return Err(format!(
+            "{} expects 2 arguments: right relation and join lambda",
+            step.name
+        ));
     }
 
-    // Lower the right-hand relation argument.
     let right = lower_expr(&step.args[0], types, bindings, alias_counter)?;
 
-    // The second argument must be a lambda: (left_alias, right_alias) -> condition
     let ast::Expr::Lambda { params, body } = &step.args[1] else {
-        return Err("left_join second argument must be a lambda".to_string());
+        return Err(format!("{} second argument must be a lambda", step.name));
     };
     if params.len() != 2 {
-        return Err("left_join lambda must have exactly 2 parameters".to_string());
+        return Err(format!(
+            "{} lambda must have exactly 2 parameters",
+            step.name
+        ));
     }
     let left_alias = &params[0];
     let right_alias = &params[1];
 
-    // Rename the left and right relation outputs to use the lambda parameter names.
-    // This makes `c.CUSTOMER_ID` resolve to the expected scan alias.
     let left = rename_relation_alias(left, left_alias)?;
     let right = rename_relation_alias(right, right_alias)?;
 
-    // Build a scope containing columns from both sides for condition resolution.
     let mut scope = Vec::new();
     scope.extend(left.schema().iter().cloned());
     scope.extend(right.schema().iter().cloned());
 
     let condition = lower_scalar_expr(body, &scope)?;
 
-    // Join output schema is left schema followed by right schema.
     let mut schema = Vec::new();
     schema.extend(left.schema().iter().cloned());
     schema.extend(right.schema().iter().cloned());
@@ -175,7 +199,7 @@ fn lower_left_join(
     Ok(ir::Relation::Join {
         left: Box::new(left),
         right: Box::new(right),
-        kind: ir::JoinKind::Left,
+        kind,
         condition,
         schema,
     })
@@ -218,10 +242,7 @@ fn lower_group_by(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::R
 }
 
 /// Lower an `aggregate { NAME = expr, ... }` step.
-fn lower_aggregate(
-    input: ir::Relation,
-    step: &ast::PipelineStep,
-) -> Result<ir::Relation, String> {
+fn lower_aggregate(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
     if step.args.len() != 1 {
         return Err("aggregate expects 1 argument: aggregate body".to_string());
     }
@@ -238,7 +259,9 @@ fn lower_aggregate(
             ..
         } => {
             if !aggregates.is_empty() {
-                return Err("aggregate step received an aggregate that already has aggregates".to_string());
+                return Err(
+                    "aggregate step received an aggregate that already has aggregates".to_string(),
+                );
             }
             (*input, keys)
         }
@@ -254,6 +277,11 @@ fn lower_aggregate(
             expr,
         });
     }
+
+    ensure_unique_names(
+        aggregates.iter().map(|field| field.name.as_str()),
+        "aggregate output",
+    )?;
 
     // Build output schema: group keys first, then aggregate outputs.
     let mut schema = Vec::new();
@@ -278,6 +306,161 @@ fn lower_aggregate(
         input: Box::new(source),
         keys,
         aggregates,
+        schema,
+    })
+}
+
+/// Lower a `filter(predicate)` step.
+fn lower_filter(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+    if step.args.len() != 1 {
+        return Err("filter expects 1 argument: predicate expression".to_string());
+    }
+    let scope = input.schema().to_vec();
+    let pred_expr = match &step.args[0] {
+        ast::Expr::Lambda { params, body } => {
+            if params.len() != 1 {
+                return Err("filter lambda must have exactly 1 parameter".to_string());
+            }
+            // Simple case: lambda param is just a name; we lower body in current scope.
+            // For v0, ignore param renaming and resolve against input schema.
+            lower_scalar_expr(body, &scope)?
+        }
+        other => lower_scalar_expr(other, &scope)?,
+    };
+    let schema = input.schema().to_vec();
+    Ok(ir::Relation::Filter {
+        input: Box::new(input),
+        predicate: pred_expr,
+        schema,
+    })
+}
+
+/// Lower a `select(...)` / `project(...)` step.
+///
+/// Supports:
+/// - `select(.COL, .OTHER)`
+/// - `select { OUT = expr, ... }` (aggregate-body-like syntax)
+fn lower_select(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+    if step.args.is_empty() {
+        return Err("select expects at least one argument".to_string());
+    }
+    let scope = input.schema().to_vec();
+
+    // Brace-body form: select { NAME = expr, ... }
+    if step.args.len() == 1 {
+        if let ast::Expr::AggregateBody { fields } = &step.args[0] {
+            let mut columns = Vec::new();
+            let mut schema = Vec::new();
+            for field in fields {
+                let expr = lower_scalar_expr(&field.expr, &scope)?;
+                let ty = infer_expr_type(&expr, &scope)?;
+                schema.push(ir::Field {
+                    relation: "sel".to_string(),
+                    name: field.name.clone(),
+                    ty,
+                });
+                columns.push(ir::NamedExpr {
+                    name: field.name.clone(),
+                    expr,
+                });
+            }
+            ensure_unique_names(
+                columns.iter().map(|column| column.name.as_str()),
+                "select output",
+            )?;
+            return Ok(ir::Relation::Project {
+                input: Box::new(input),
+                columns,
+                schema,
+            });
+        }
+    }
+
+    // Positional form: select(.COL, expr, ...)
+    let mut columns = Vec::new();
+    let mut schema = Vec::new();
+    for arg in &step.args {
+        let expr = lower_scalar_expr(arg, &scope)?;
+        let name = infer_expr_name(arg, &expr);
+        let ty = infer_expr_type(&expr, &scope)?;
+        schema.push(ir::Field {
+            relation: "sel".to_string(),
+            name: name.clone(),
+            ty,
+        });
+        columns.push(ir::NamedExpr { name, expr });
+    }
+    ensure_unique_names(
+        columns.iter().map(|column| column.name.as_str()),
+        "select output",
+    )?;
+    Ok(ir::Relation::Project {
+        input: Box::new(input),
+        columns,
+        schema,
+    })
+}
+
+/// Lower an `order_by(...)` / `sort(...)` step.
+///
+/// Supports `order_by(.COL)` and `order_by(desc(.COL), asc(.COL))`.
+fn lower_sort(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+    if step.args.is_empty() {
+        return Err("order_by expects at least one argument".to_string());
+    }
+    let scope = input.schema().to_vec();
+    let mut keys = Vec::new();
+    for arg in &step.args {
+        let (expr_ast, direction) = match arg {
+            ast::Expr::Call { name, args } if name == "asc" || name == "desc" => {
+                if args.len() != 1 {
+                    return Err(format!("{name}() expects 1 argument in order_by"));
+                }
+                let dir = if name == "desc" {
+                    ir::SortDirection::Desc
+                } else {
+                    ir::SortDirection::Asc
+                };
+                (&args[0], dir)
+            }
+            other => (other, ir::SortDirection::Asc),
+        };
+        let expr = lower_scalar_expr(expr_ast, &scope)?;
+        keys.push(ir::SortKey { expr, direction });
+    }
+    let schema = input.schema().to_vec();
+    Ok(ir::Relation::Sort {
+        input: Box::new(input),
+        keys,
+        schema,
+    })
+}
+
+/// Lower a `limit(n)` step.
+fn lower_limit(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+    if step.args.len() != 1 {
+        return Err("limit expects 1 argument: integer count".to_string());
+    }
+    let count = match &step.args[0] {
+        ast::Expr::Int(n) if *n >= 0 => *n as usize,
+        _ => return Err("limit argument must be a non-negative integer literal".to_string()),
+    };
+    let schema = input.schema().to_vec();
+    Ok(ir::Relation::Limit {
+        input: Box::new(input),
+        count,
+        schema,
+    })
+}
+
+/// Lower a `distinct()` step.
+fn lower_distinct(input: ir::Relation, step: &ast::PipelineStep) -> Result<ir::Relation, String> {
+    if !step.args.is_empty() {
+        return Err("distinct expects no arguments".to_string());
+    }
+    let schema = input.schema().to_vec();
+    Ok(ir::Relation::Distinct {
+        input: Box::new(input),
         schema,
     })
 }
@@ -311,11 +494,35 @@ fn lower_scalar_expr(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, 
                 args: lowered_args,
             })
         }
+        ast::Expr::Unary { op, expr } => {
+            let expr = lower_scalar_expr(expr, scope)?;
+            let op = match op {
+                ast::UnaryOp::Not => ir::UnaryOp::Not,
+            };
+            Ok(ir::Expr::Unary {
+                op,
+                expr: Box::new(expr),
+            })
+        }
+        ast::Expr::Int(v) => Ok(ir::Expr::Literal(ir::Literal::Int(*v))),
+        ast::Expr::String(s) => Ok(ir::Expr::Literal(ir::Literal::String(s.clone()))),
+        ast::Expr::Bool(v) => Ok(ir::Expr::Literal(ir::Literal::Bool(*v))),
         ast::Expr::Binary { left, op, right } => {
             let left = lower_scalar_expr(left, scope)?;
             let right = lower_scalar_expr(right, scope)?;
             let op = match op {
                 ast::BinaryOp::Eq => ir::BinaryOp::Eq,
+                ast::BinaryOp::NotEq => ir::BinaryOp::NotEq,
+                ast::BinaryOp::Lt => ir::BinaryOp::Lt,
+                ast::BinaryOp::Lte => ir::BinaryOp::Lte,
+                ast::BinaryOp::Gt => ir::BinaryOp::Gt,
+                ast::BinaryOp::Gte => ir::BinaryOp::Gte,
+                ast::BinaryOp::And => ir::BinaryOp::And,
+                ast::BinaryOp::Or => ir::BinaryOp::Or,
+                ast::BinaryOp::Add => ir::BinaryOp::Add,
+                ast::BinaryOp::Sub => ir::BinaryOp::Sub,
+                ast::BinaryOp::Mul => ir::BinaryOp::Mul,
+                ast::BinaryOp::Div => ir::BinaryOp::Div,
             };
             Ok(ir::Expr::Binary {
                 op,
@@ -323,24 +530,42 @@ fn lower_scalar_expr(expr: &ast::Expr, scope: &[ir::Field]) -> Result<ir::Expr, 
                 right: Box::new(right),
             })
         }
-        other => Err(format!("unsupported scalar expression in v0 lowering: {other:?}")),
+        other => Err(format!(
+            "unsupported scalar expression in v0 lowering: {other:?}"
+        )),
     }
 }
 
 /// Resolve an unqualified column reference like `.CUSTOMER_ID`.
 ///
-/// v0 behavior: if multiple fields share the same name, prefer the leftmost
-/// match in schema order. This keeps the v0 golden example ergonomic after
-/// joins, but should become a configurable error/warning as the language matures.
+/// An unqualified reference must resolve to exactly one visible field.
 fn resolve_unqualified_column(name: &str, scope: &[ir::Field]) -> Result<ir::Expr, String> {
     let matches: Vec<&ir::Field> = scope.iter().filter(|f| f.name == name).collect();
-    match matches.first() {
-        None => Err(format!("unknown column `{name}`")),
-        Some(field) => Ok(ir::Expr::Column {
+    match matches.as_slice() {
+        [] => Err(format!("unknown column `{name}`")),
+        [field] => Ok(ir::Expr::Column {
             relation: field.relation.clone(),
             name: field.name.clone(),
         }),
+        fields => Err(format!(
+            "ambiguous column `.{name}`; qualify it with one of: {}",
+            fields
+                .iter()
+                .map(|field| field.relation.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
     }
+}
+
+fn ensure_unique_names<'a>(names: impl Iterator<Item = &'a str>, kind: &str) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        if !seen.insert(name) {
+            return Err(format!("duplicate {kind} name `{name}`"));
+        }
+    }
+    Ok(())
 }
 
 /// Infer a reasonable output name for an expression used as a group key.
@@ -363,21 +588,51 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             .find(|f| f.relation == *relation && f.name == *name)
             .map(|f| f.ty.clone())
             .ok_or_else(|| format!("unknown column `{relation}.{name}`")),
+        ir::Expr::Literal(lit) => Ok(match lit {
+            ir::Literal::Int(_) => ir::Type::Int,
+            ir::Literal::String(_) => ir::Type::String,
+            ir::Literal::Bool(_) => ir::Type::Bool,
+        }),
         ir::Expr::Call { function, args } => {
             // v0 type rules for built-in aggregates/functions.
             match function.as_str() {
                 "avg" => {
-                    // avg returns Decimal for numeric inputs in this simple v0 model.
                     if args.len() != 1 {
                         return Err("avg expects 1 argument".to_string());
                     }
                     Ok(ir::Type::Decimal)
                 }
                 "count" => Ok(ir::Type::Int),
+                "sum" | "min" | "max" => {
+                    if args.len() != 1 {
+                        return Err(format!("{function} expects 1 argument"));
+                    }
+                    // Preserve numeric type when possible; default to Decimal.
+                    let ty = infer_expr_type(&args[0], scope)?;
+                    Ok(match ty {
+                        ir::Type::Int => ir::Type::Int,
+                        _ => ir::Type::Decimal,
+                    })
+                }
                 _ => Err(format!("unknown function `{function}` in type inference")),
             }
         }
-        ir::Expr::Binary { .. } => Ok(ir::Type::Bool),
+        ir::Expr::Unary { op, .. } => Ok(match op {
+            ir::UnaryOp::Not => ir::Type::Bool,
+        }),
+        ir::Expr::Binary { op, .. } => Ok(match op {
+            ir::BinaryOp::Eq
+            | ir::BinaryOp::NotEq
+            | ir::BinaryOp::Lt
+            | ir::BinaryOp::Lte
+            | ir::BinaryOp::Gt
+            | ir::BinaryOp::Gte
+            | ir::BinaryOp::And
+            | ir::BinaryOp::Or => ir::Type::Bool,
+            ir::BinaryOp::Add | ir::BinaryOp::Sub | ir::BinaryOp::Mul | ir::BinaryOp::Div => {
+                ir::Type::Decimal
+            }
+        }),
     }
 }
 
@@ -407,9 +662,15 @@ fn rename_relation_alias(rel: ir::Relation, new_alias: &str) -> Result<ir::Relat
                 schema,
             })
         }
-        ir::Relation::Join { .. } | ir::Relation::Aggregate { .. } => Err(
-            "v0 lowering only supports renaming scan relations in join inputs".to_string(),
-        ),
+        ir::Relation::Filter { .. }
+        | ir::Relation::Project { .. }
+        | ir::Relation::Join { .. }
+        | ir::Relation::Aggregate { .. }
+        | ir::Relation::Sort { .. }
+        | ir::Relation::Limit { .. }
+        | ir::Relation::Distinct { .. } => {
+            Err("v0 lowering only supports renaming scan relations in join inputs".to_string())
+        }
     }
 }
 
@@ -436,13 +697,36 @@ let sales = table<Sale>("SALES")
 
 customers
 |> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
-|> group_by(.CUSTOMER_ID)
+|> group_by(c.CUSTOMER_ID)
 |> aggregate {
     AVG_AMOUNT = avg(.AMOUNT)
 }
 "#;
         let ast = parse_file(input).expect("parse");
-        let plan = lower_file(&ast).expect("lower");
-        assert!(matches!(plan, ir::Relation::Aggregate { .. }));
+        let plans = lower_file(&ast).expect("lower");
+        assert_eq!(plans.len(), 1);
+        assert!(matches!(plans[0], ir::Relation::Aggregate { .. }));
+    }
+
+    #[test]
+    fn lowers_filter_select_sort_limit() {
+        let input = r#"
+type Sale = {
+    SALE_ID: Int,
+    AMOUNT: Decimal
+}
+
+let sales = table<Sale>("SALES")
+
+sales
+|> filter(.AMOUNT > 10)
+|> select(.SALE_ID, .AMOUNT)
+|> order_by(desc(.AMOUNT))
+|> limit(5)
+"#;
+        let ast = parse_file(input).expect("parse");
+        let plans = lower_file(&ast).expect("lower");
+        assert_eq!(plans.len(), 1);
+        assert!(matches!(plans[0], ir::Relation::Limit { .. }));
     }
 }

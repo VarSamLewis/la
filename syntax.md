@@ -29,7 +29,7 @@ let sales = table<Sale>("SALES")
 
 customers
 |> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
-|> group_by(.CUSTOMER_ID)
+|> group_by(c.CUSTOMER_ID)
 |> aggregate {
     AVG_AMOUNT = avg(.AMOUNT)
 }
@@ -47,23 +47,32 @@ LEFT JOIN SALES s
 GROUP BY c.CUSTOMER_ID;
 ```
 
-## v0 constructs
+## Supported constructs
 
 | Construct | Purpose | Example |
 | --- | --- | --- |
 | `type Name = { ... }` | Declare a row/schema type in La | `type Customer = { CUSTOMER_ID: Int, NAME: String }` |
 | `let name = ...` | Bind a relation/value to a name | `let customers = table<Customer>("CUSTOMER")` |
 | `table<T>("NAME")` | Reference a database table with a declared La schema | `table<Customer>("CUSTOMER")` |
-| `left_join(right, (l, r) -> ...)` | Join two relations with explicit left/right bindings | `left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)` |
-| `group_by(.COLUMN)` | Group rows by a column | `group_by(.CUSTOMER_ID)` |
+| `left_join(right, (l, r) -> ...)` | Left join with explicit left/right bindings | `left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)` |
+| `inner_join(right, (l, r) -> ...)` | Inner join with explicit bindings | `inner_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)` |
+| `filter(pred)` / `where(pred)` | Filter rows by predicate | `filter(.AMOUNT > 10)` |
+| `select(...)` / `project(...)` | Select/project columns | `select(.CUSTOMER_ID, .NAME)` or `select { A = .AMOUNT }` |
+| `group_by(.COLUMN, ...)` | Group rows by key columns | `group_by(.CUSTOMER_ID)` |
 | `aggregate { NAME = expr }` | Compute named aggregates over groups | `aggregate { AVG_AMOUNT = avg(.AMOUNT) }` |
-| `.COLUMN` | Reference a column on the current pipeline row | `.AMOUNT` |
-| `alias.COLUMN` | Reference a qualified column, primarily in join predicates | `c.CUSTOMER_ID` |
+| `order_by(...)` / `sort(...)` | Sort rows; supports `asc(...)`/`desc(...)` | `order_by(desc(.AMOUNT))` |
+| `limit(n)` | Limit row count | `limit(10)` |
+| `.COLUMN` | Unqualified column reference in pipeline context | `.AMOUNT` |
+| `alias.COLUMN` | Qualified column reference | `c.CUSTOMER_ID` |
+| Literals | Int, String, Bool | `1`, `"Alice"`, `true` |
+| Binary ops | Comparison, logical, arithmetic | `.A == .B`, `.A > 1 and .B < 2`, `.A + 1` |
 
 ## Notes
 
 - **Schemas are declared in La**. The compiler uses these declarations for type checking and SQL generation.
 - **DuckDB is the v0 validation target**. Compiled SQL should be executable by DuckDB against matching tables.
 - **Deferred query execution**. Query pipelines compile to SQL and execute only at explicit run/materialization boundaries.
-- **Ambiguity is currently leftmost-first in v0**. After joins, an unqualified column reference like `.CUSTOMER_ID` resolves to the first matching field in schema order. This keeps the v0 example ergonomic; a future version should make ambiguity explicit/configurable.
-- **v0 is intentionally small**. ADTs, pattern matching, row polymorphism, modules/imports, general user-defined functions, and non-DuckDB backends are deferred.
+- **Ambiguity is explicit**. After joins, an unqualified column reference like `.CUSTOMER_ID` is rejected if both inputs provide that column; qualify it (for example, `c.CUSTOMER_ID`).
+- **Comments**. Line comments begin with `//` and may appear wherever whitespace is allowed.
+- **SQL emission is intentionally simple**. Some composed queries emit nested subqueries; correctness is prioritized over SQL prettiness for now.
+- **Still deferred**. ADTs, pattern matching, row polymorphism, modules/imports, general user-defined functions, and non-DuckDB backends.

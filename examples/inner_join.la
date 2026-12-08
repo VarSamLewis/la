@@ -10,12 +10,13 @@ type Sale = {
     AMOUNT: Decimal
 }
 
-/* Join customer names to their individual sales. */
+/* Join customer names to individual sales and inspect their sale IDs. */
 let customers = table<Customer>("CUSTOMER")
 let sales = table<Sale>("SALES")
 
 -- Keep the largest sale first.
 customers
     |> inner_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
-    |> select(c.NAME, s.AMOUNT)
+    |> select(c.NAME, s.SALE_ID, s.AMOUNT)
     |> order_by(desc(.AMOUNT))
+    |> limit(6)

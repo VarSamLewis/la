@@ -49,6 +49,7 @@ pub fn check_source<F>(source: &str, mut report: F) -> Result<CheckResult, Strin
 where
     F: FnMut(CheckEvent),
 {
+    log::debug!("checking La source ({} bytes)", source.len());
     // Stage 1: formatting/style checks.
     report(step("format", "Formatting checks", StepStatus::Running));
     if let Err(err) = fmt::check_format(source) {
@@ -59,12 +60,14 @@ where
         ));
         return Err(format!("[format] {err}"));
     }
+    log::debug!("source formatting is valid");
     report(step("format", "Formatting checks", StepStatus::Ok));
 
     // Stage 2: syntax parsing.
     report(step("syntax", "Syntax parsing", StepStatus::Running));
     let ast = match parse_file(source) {
         Ok(ast) => {
+            log::debug!("parsed AST: {ast:#?}");
             report(step("syntax", "Syntax parsing", StepStatus::Ok));
             ast
         }
@@ -86,6 +89,7 @@ where
     ));
     let plans = match lower::lower_file(&ast) {
         Ok(plans) => {
+            log::debug!("lowered to {} relational plan(s): {plans:#?}", plans.len());
             report(step("resolve", "Name/schema resolution", StepStatus::Ok));
             plans
         }
@@ -119,6 +123,7 @@ where
             ));
             return Err(format_semantic_error(source, "type/shape", &msg));
         }
+        log::debug!("validated relational plan {}", idx + 1);
     }
     report(step("typecheck", "Type/shape checks", StepStatus::Ok));
 

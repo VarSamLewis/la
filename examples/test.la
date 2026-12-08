@@ -1,4 +1,4 @@
--- A small file with multiple top-level query expressions.
+-- A multi-query tour: customer listing, customer totals, and large sales.
 type Customer = {
     CUSTOMER_ID: Int,
     NAME: String
@@ -13,7 +13,21 @@ type Sale = {
 let customers = table<Customer>("CUSTOMER")
 let sales = table<Sale>("SALES")
 
-/* Each binding may be emitted as its own query. */
+/* Each top-level pipeline is emitted and executed as a separate query. */
 customers
+    |> select(.CUSTOMER_ID, .NAME)
+    |> order_by(asc(.CUSTOMER_ID))
+
 sales
-customers
+    |> group_by(.CUSTOMER_ID)
+    |> aggregate {
+        SALE_COUNT = count(.SALE_ID),
+        TOTAL_AMOUNT = sum(.AMOUNT),
+        AVG_AMOUNT = avg(.AMOUNT)
+    }
+    |> order_by(desc(.TOTAL_AMOUNT))
+
+sales
+    |> filter(.AMOUNT >= 20)
+    |> select(.SALE_ID, .CUSTOMER_ID, .AMOUNT)
+    |> order_by(desc(.AMOUNT))

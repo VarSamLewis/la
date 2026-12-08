@@ -119,6 +119,11 @@ pub enum Expr {
         arms: Vec<CaseArm>,
         invalid: Option<Box<Expr>>,
     },
+    /// Searched SQL CASE expression for source-level if/then/else.
+    IfCase {
+        arms: Vec<(Expr, Expr)>,
+        else_expr: Box<Expr>,
+    },
     Construct {
         ty: String,
         variant: String,

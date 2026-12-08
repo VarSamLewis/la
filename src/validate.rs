@@ -302,6 +302,29 @@ fn validate_expr(expr: &ir::Expr, scope: &[ir::Field]) -> Result<(), String> {
             }
             Ok(())
         }
+        ir::Expr::IfCase { arms, else_expr } => {
+            let mut expected = None;
+            for (condition, value) in arms {
+                validate_expr(condition, scope)?;
+                if infer_expr_type(condition, scope)? != ir::Type::Bool {
+                    return Err("if condition must have type Bool".to_string());
+                }
+                validate_expr(value, scope)?;
+                let ty = infer_expr_type(value, scope)?;
+                if expected.as_ref().is_some_and(|e| e != &ty) {
+                    return Err("if branches must return the same type".to_string());
+                }
+                expected = Some(ty);
+            }
+            validate_expr(else_expr, scope)?;
+            if expected
+                .as_ref()
+                .is_some_and(|e| e != &infer_expr_type(else_expr, scope).unwrap_or(ir::Type::Bool))
+            {
+                return Err("if branches must return the same type".to_string());
+            }
+            Ok(())
+        }
         ir::Expr::Construct { fields, .. } => {
             for (_, value) in fields {
                 validate_expr(value, scope)?;
@@ -441,6 +464,16 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             .first()
             .map(|arm| infer_expr_type(&arm.value, scope))
             .unwrap_or_else(|| Err("match requires at least one arm".to_string())),
+        ir::Expr::IfCase { arms, else_expr } => {
+            let ty = arms
+                .first()
+                .map(|(_, value)| infer_expr_type(value, scope))
+                .unwrap_or_else(|| Err("if requires a then branch".to_string()))?;
+            if infer_expr_type(else_expr, scope)? != ty {
+                return Err("if branches must return the same type".to_string());
+            }
+            Ok(ty)
+        }
         ir::Expr::Construct { ty, .. } => Ok(ir::Type::Adt(ty.clone())),
         ir::Expr::IsNull { .. } => Ok(ir::Type::Bool),
         ir::Expr::FieldAccess { ty, .. } => Ok(ty.clone()),

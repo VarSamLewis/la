@@ -3,8 +3,8 @@
 **La is a small, statically typed, functional programming language designed for querying, transforming and moving data.** Named after the Ocean Spirit from _Avatar: The Last Airbender_, it treats data as something that flows through composable transformations.
 
 > **Implementation status:** this document describes the direction of La. See
-> [status.md](status.md) for the v0.0.1 feature set.
-> The backend mapping contract is in [lowering.md](lowering.md).
+> [status](status.md) for the v0.0.1 feature set.
+> The backend mapping contract is in [lowering](lowering.md).
 
 La aims to bring the desirable features of modern functional programming languages to relational computation, without inheriting the complexity of a general-purpose programming language.
 

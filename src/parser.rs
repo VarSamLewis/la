@@ -16,8 +16,8 @@ use winnow::prelude::*;
 use winnow::token::{literal, one_of, take_while};
 
 use crate::ast::{
-    AggregateField, BinaryOp, Expr, Field, File, Item, LetBinding, MatchArm, MatchPattern,
-    PipelineStep, TypeDecl, TypeDeclBody, TypeRef, VariantDecl,
+    AggregateField, BinaryOp, Expr, Field, File, FunctionDecl, FunctionParam, Item, LetBinding,
+    MatchArm, MatchPattern, PipelineStep, TypeDecl, TypeDeclBody, TypeRef, VariantDecl,
 };
 
 /// Parse a complete La source file into an AST.
@@ -103,10 +103,56 @@ fn offset_to_line_col(input: &str, offset: usize) -> (usize, usize) {
 fn item(input: &mut &str) -> ModalResult<Item> {
     alt((
         type_decl.map(Item::TypeDecl),
+        function_decl.map(Item::Function),
         let_binding.map(Item::Let),
         expr.map(Item::Expr),
     ))
     .parse_next(input)
+}
+
+fn function_decl(input: &mut &str) -> ModalResult<FunctionDecl> {
+    let _ = keyword_boundary(input, "fn")?;
+    let _ = ws1.parse_next(input)?;
+    let name = ident.parse_next(input)?;
+    let params = delimited(
+        ('(', ws),
+        separated(0.., function_param, (ws, ',', ws)),
+        (ws, opt(','), ws, ')'),
+    )
+    .parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let return_type = if input.starts_with("->") {
+        let _ = "->".parse_next(input)?;
+        let _ = ws.parse_next(input)?;
+        Some(type_ref.parse_next(input)?)
+    } else {
+        None
+    };
+    let _ = ws.parse_next(input)?;
+    let _ = '='.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let body = expr.parse_next(input)?;
+    Ok(FunctionDecl {
+        name,
+        params,
+        return_type,
+        body,
+    })
+}
+
+fn function_param(input: &mut &str) -> ModalResult<FunctionParam> {
+    let name = ident.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let ty = if input.starts_with(':') {
+        let _ = ':'.parse_next(input)?;
+        let _ = ws.parse_next(input)?;
+        type_ref.parse_next(input)?
+    } else {
+        TypeRef {
+            name: "_".to_string(),
+        }
+    };
+    Ok(FunctionParam { name, ty })
 }
 
 /// Parse a type declaration.
@@ -180,7 +226,15 @@ fn field(input: &mut &str) -> ModalResult<Field> {
 /// For v0 this is just an identifier like `Int` or `Decimal`.
 fn type_ref(input: &mut &str) -> ModalResult<TypeRef> {
     let name = ident.parse_next(input)?;
-    Ok(TypeRef { name })
+    let _ = ws.parse_next(input)?;
+    if name == "Table" && input.starts_with('<') {
+        let inner = delimited(('<', ws), ident, (ws, '>')).parse_next(input)?;
+        Ok(TypeRef {
+            name: format!("Table<{inner}>"),
+        })
+    } else {
+        Ok(TypeRef { name })
+    }
 }
 
 /// Parse a let binding.
@@ -305,19 +359,26 @@ fn aggregate_field(input: &mut &str) -> ModalResult<AggregateField> {
 ///
 /// Example: `(c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID`
 fn lambda(input: &mut &str) -> ModalResult<Expr> {
-    // Parse parameter list: (c, s)
-    let params = delimited(
-        ('(', ws),
-        separated(0.., ident, (ws, ',', ws)),
-        (ws, opt(','), ws, ')'),
-    )
-    .parse_next(input)?;
+    let params = if input.trim_start().starts_with('(') {
+        delimited(
+            ('(', ws),
+            separated(0.., ident, (ws, ',', ws)),
+            (ws, opt(','), ws, ')'),
+        )
+        .parse_next(input)?
+    } else {
+        vec![ident.parse_next(input)?]
+    };
     let _ = ws.parse_next(input)?;
     // Arrow separates params from body.
     let _ = "->".parse_next(input)?;
     let _ = ws.parse_next(input)?;
     // Lambda body is parsed as a full expression.
-    let body = expr.parse_next(input)?;
+    let body = if input.trim_start().starts_with('{') {
+        aggregate_body.parse_next(input)?
+    } else {
+        expr.parse_next(input)?
+    };
     Ok(Expr::Lambda {
         params,
         body: Box::new(body),
@@ -326,7 +387,30 @@ fn lambda(input: &mut &str) -> ModalResult<Expr> {
 
 /// Parse an expression with binary operators (precedence-climbing layers).
 fn simple_expr(input: &mut &str) -> ModalResult<Expr> {
+    if keyword_boundary_peek(input.trim_start(), "if") {
+        return if_expr(input);
+    }
     or_expr(input)
+}
+
+fn if_expr(input: &mut &str) -> ModalResult<Expr> {
+    let _ = ws.parse_next(input)?;
+    let _ = keyword_boundary(input, "if")?;
+    let _ = ws1.parse_next(input)?;
+    let condition = or_expr(input)?;
+    let _ = ws.parse_next(input)?;
+    let _ = keyword_boundary(input, "then")?;
+    let _ = ws.parse_next(input)?;
+    let then_branch = expr.parse_next(input)?;
+    let _ = ws.parse_next(input)?;
+    let _ = keyword_boundary(input, "else")?;
+    let _ = ws.parse_next(input)?;
+    let else_branch = expr.parse_next(input)?;
+    Ok(Expr::If {
+        condition: Box::new(condition),
+        then_branch: Box::new(then_branch),
+        else_branch: Box::new(else_branch),
+    })
 }
 
 fn or_expr(input: &mut &str) -> ModalResult<Expr> {
@@ -627,7 +711,7 @@ fn call_expr(input: &mut &str) -> ModalResult<Expr> {
     let _ = ws.parse_next(input)?;
     let args = delimited(
         ('(', ws),
-        separated(0.., expr, (ws, ',', ws)),
+        separated(0.., arg_expr, (ws, ',', ws)),
         (ws, opt(','), ws, ')'),
     )
     .parse_next(input)?;
@@ -694,7 +778,18 @@ fn ident(input: &mut &str) -> ModalResult<String> {
         .verify(|s: &str| {
             !matches!(
                 s,
-                "let" | "type" | "match" | "true" | "false" | "and" | "or" | "not"
+                "let"
+                    | "type"
+                    | "fn"
+                    | "match"
+                    | "if"
+                    | "then"
+                    | "else"
+                    | "true"
+                    | "false"
+                    | "and"
+                    | "or"
+                    | "not"
             )
         })
         .map(|s: &str| s.to_string())
@@ -775,6 +870,21 @@ mod tests {
     NAME: String
 }"#;
         assert!(parse_file(input).is_ok());
+    }
+
+    #[test]
+    fn parses_scalar_function_with_nested_conditionals() {
+        let parsed = parse_file(
+            r#"fn classify(amount: Decimal) =
+    if amount >= 1000 then "high"
+    else if amount >= 100 then "medium"
+    else "low"
+
+type Sale = { AMOUNT: Decimal }
+table<Sale>("SALES") |> select { CATEGORY = classify(.AMOUNT) }
+"#,
+        );
+        assert!(parsed.is_ok(), "{parsed:?}");
     }
 
     /// The parser should accept a let binding with a typed table source.

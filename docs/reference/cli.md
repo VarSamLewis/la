@@ -1,7 +1,7 @@
 # La CLI commands
 
 This document describes the v0.0.1 `la` command-line interface. For supported
-language features, see [status.md](status.md).
+language features, see [feature status](../internal/status.md).
 
 ## Overview
 

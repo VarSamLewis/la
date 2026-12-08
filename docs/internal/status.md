@@ -23,7 +23,7 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 | Construct | Purpose | v0.0.1 status |
 | --- | --- | --- |
 | `let` | Immutable bindings | **Supported** for relation bindings |
-| `fn` | Pure scalar and relational functions | **Partially supported**: scalar/table functions inline, static named-function arguments, and single-parameter row-polymorphic pipelines; no recursion/runtime closures |
+| `fn` | Pure scalar and relational functions | **Partially supported**: scalar/table functions inline, static higher-order calls and closures, compile-time constant recursion, and structural row constraints per call site |
 | `type` | Algebraic data types | **Partially supported**: records, enum-only ADTs, flattened payload ADTs, and scalar/nested constructors |
 | `match` | Pattern matching and branching | **Partially supported**: exhaustive and wildcard matches, guards, nested payloads, constructed/computed subjects, and DuckDB runtime ADT validation |
 | `if` | Conditional expressions | **Supported** in scalar expressions; emits SQL `CASE` |
@@ -37,11 +37,12 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 ## Important v0 constraints
 
 - A `type` declaration is a database row schema, not yet a general ADT.
-- User-defined scalar and relational functions are inlined. Function values
-  resolve statically when passed by name; runtime closures/computed functions,
-  modules/imports, effects, and recursion are not supported.
-- Row-polymorphic functions currently infer concrete schemas per caller and are
-  limited to one untyped relational parameter.
+- User-defined scalar and relational functions are inlined. Function-valued
+  expressions are specialized at call sites; they cannot escape as runtime SQL
+  values. Recursion is compile-time only and requires constant arguments.
+- Row-polymorphic functions infer concrete structural constraints per caller;
+  row-data-dependent recursive evaluation is not supported without backend
+  recursive-query/UDF semantics.
 - DuckDB is the only backend. Payload ADT table values default to flattened
   columns, and automatically use compatible native `STRUCT` columns when the
   catalog provides them. `--native-adts` makes native layout mandatory.
@@ -49,7 +50,7 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 - Logical ADT definitions, physical field mappings, portable flattening, and
   a backend schema-optimization hook are implemented. Native DuckDB rewriting
   is still planned.
-- ADT design decisions are recorded in [lowering.md](lowering.md): non-null
+- ADT design decisions are recorded in [lowering](lowering.md): non-null
   tags, required active payloads, inactive payloads null, deterministic
   collision-checked names, and explicit opt-in for native representations.
 - Duplicate columns after a join must be qualified (`c.ID`, not `.ID`).
@@ -57,8 +58,8 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 
 ## Documentation map
 
-- [Language syntax](syntax.md)
+- [Language syntax](../reference/syntax.md)
 - [Compiler IR](ir.md)
 - [La → SQL lowering](lowering.md)
-- [CLI commands](commands.md)
+- [CLI commands](../reference/cli.md)
 - [Project direction](plan.md)

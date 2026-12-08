@@ -1,0 +1,22 @@
+-- Named functions, captured lambdas, computed function choice, and constant recursion.
+fn apply(f: Function, value: Int) = f(value)
+fn increment(value: Int) -> Int = value + 1
+fn double(value: Int) -> Int = value * 2
+fn factorial(n: Int) -> Int =
+    if n <= 1 then 1 else n * factorial(n - 1)
+
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+table<Sale>("SALES")
+    |> map(sale -> {
+        CAPTURED = apply(value -> value + sale.SALE_ID, sale.SALE_ID),
+        CHOSEN = apply(
+            if sale.SALE_ID > 5 then increment else double,
+            sale.SALE_ID
+        ),
+        FACTORIAL_FIVE = factorial(5)
+    })

@@ -68,17 +68,8 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
         }
     }
     for function in functions.values() {
-        if function.params.iter().any(|p| is_function_type(&p.ty.name)) {
-            continue;
-        }
         if is_relational_function(function) {
-            if function.params.len() != 1 {
-                return Err(format!(
-                    "relational function `{}` must take exactly one table parameter",
-                    function.name
-                ));
-            }
-            let is_named_table = is_table_type(&function.params[0].ty.name);
+            let is_named_table = function.params.iter().any(|p| is_table_type(&p.ty.name));
             if is_named_table
                 && !function
                     .return_type
@@ -103,6 +94,9 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
                     function.name, function.params[0].name
                 ));
             }
+            continue;
+        }
+        if function.params.iter().any(|p| is_function_type(&p.ty.name)) {
             continue;
         }
         if function.params.iter().any(|p| is_row_type(&p.ty.name)) {
@@ -212,10 +206,16 @@ fn is_row_type(name: &str) -> bool {
 }
 
 fn is_relational_function(function: &ast::FunctionDecl) -> bool {
-    function.params.len() == 1
-        && (is_table_type(&function.params[0].ty.name)
-            || (is_row_type(&function.params[0].ty.name)
-                && matches!(function.body, ast::Expr::Pipeline { .. })))
+    let Some(input) = function.params.first() else {
+        return false;
+    };
+    (is_table_type(&input.ty.name)
+        || (is_row_type(&input.ty.name) && matches!(function.body, ast::Expr::Pipeline { .. })))
+        && function.params.iter().all(|param| {
+            is_table_type(&param.ty.name)
+                || is_row_type(&param.ty.name)
+                || is_function_type(&param.ty.name)
+        })
 }
 
 fn infer_function_type(
@@ -356,6 +356,15 @@ fn infer_function_expr(
                     ));
                 }
             }
+            if stack.contains(name) {
+                return target
+                    .return_type
+                    .as_ref()
+                    .and_then(|ty| ir::Type::from_name(&ty.name))
+                    .ok_or_else(|| {
+                        format!("recursive function `{name}` must declare a return type")
+                    });
+            }
             infer_function_type(target, functions, stack)
         }
         _ => Err("function body must be a pure scalar expression over its parameters".to_string()),
@@ -378,18 +387,12 @@ fn expand_functions(
         use ast::Expr as E;
         Ok(match expr {
             E::Ident(name) if env.contains_key(name) => env[name].clone(),
-            E::Call { name, args } if matches!(env.get(name), Some(E::Ident(_))) => {
-                let E::Ident(target) = &env[name] else {
-                    unreachable!()
-                };
-                if !functions.contains_key(target) {
-                    return Err(format!("`{target}` is not a declared function value"));
-                }
-                let rewritten = E::Call {
-                    name: target.clone(),
-                    args: args.clone(),
-                };
-                go(&rewritten, functions, stack, env)?
+            E::Call { name, args } if env.contains_key(name) => {
+                let args = args
+                    .iter()
+                    .map(|arg| go(arg, functions, stack, env))
+                    .collect::<Result<Vec<_>, _>>()?;
+                apply_function_value(&env[name], &args, functions, stack, env)?
             }
             E::Call { name, args } if functions.contains_key(name) => {
                 let function = &functions[name];
@@ -397,9 +400,6 @@ fn expand_functions(
                     return Err(format!(
                         "relational function `{name}` must be applied in a pipeline"
                     ));
-                }
-                if stack.contains(name) {
-                    return Err(format!("recursive function `{name}` is not supported"));
                 }
                 if args.len() != function.params.len() {
                     return Err(format!(
@@ -412,10 +412,18 @@ fn expand_functions(
                     .iter()
                     .map(|arg| go(arg, functions, stack, env))
                     .collect::<Result<Vec<_>, _>>()?;
+                let mut fuel = 10_000usize;
+                if let Some(value) = eval_const_function(name, &args, functions, &mut fuel)? {
+                    return Ok(value);
+                }
+                if stack.contains(name) {
+                    let mut fuel = 10_000usize;
+                    return eval_const_function(name, &args, functions, &mut fuel)?.ok_or_else(|| {
+                        format!("recursive function `{name}` requires compile-time constant arguments; runtime recursion cannot be represented in SQL")
+                    });
+                }
                 for (param, arg) in function.params.iter().zip(&args) {
-                    if is_function_type(&param.ty.name)
-                        && !matches!(arg, E::Ident(name) if functions.contains_key(name))
-                    {
+                    if is_function_type(&param.ty.name) && !is_function_value(arg, functions) {
                         return Err(format!(
                             "argument `{}` to `{}` must be a statically known function name",
                             param.name, function.name
@@ -482,10 +490,11 @@ fn expand_functions(
                         .get(&step.name)
                         .filter(|function| is_relational_function(function));
                     if let Some(function) = relational {
-                        if step.args.len() != 0 {
+                        if step.args.len() + 1 != function.params.len() {
                             return Err(format!(
-                                "relational function `{}` is used as a pipeline step and takes no step arguments",
-                                function.name
+                                "relational function `{}` expects {} additional pipeline argument(s)",
+                                function.name,
+                                function.params.len() - 1
                             ));
                         }
                         let E::Pipeline {
@@ -511,13 +520,26 @@ fn expand_functions(
                                 function.name
                             ));
                         }
+                        let mut relational_env = env.clone();
+                        for (param, arg) in function.params.iter().skip(1).zip(&step.args) {
+                            let value = go(arg, functions, stack, env)?;
+                            if is_function_type(&param.ty.name)
+                                && !is_function_value(&value, functions)
+                            {
+                                return Err(format!(
+                                    "argument `{}` to `{}` must be a statically known function name",
+                                    param.name, function.name
+                                ));
+                            }
+                            relational_env.insert(param.name.clone(), value);
+                        }
                         stack.push(function.name.clone());
                         for body_step in body_steps {
                             let nested_pipeline = E::Pipeline {
                                 head: Box::new(E::Ident(function.params[0].name.clone())),
                                 steps: vec![body_step.clone()],
                             };
-                            let expanded = go(&nested_pipeline, functions, stack, env)?;
+                            let expanded = go(&nested_pipeline, functions, stack, &relational_env)?;
                             let E::Pipeline { steps, .. } = expanded else {
                                 unreachable!()
                             };
@@ -551,10 +573,16 @@ fn expand_functions(
                     })
                     .collect::<Result<_, String>>()?,
             },
-            E::Lambda { params, body } => E::Lambda {
-                params: params.clone(),
-                body: Box::new(go(body, functions, stack, env)?),
-            },
+            E::Lambda { params, body } => {
+                let mut captured = env.clone();
+                for param in params {
+                    captured.remove(param);
+                }
+                E::Lambda {
+                    params: params.clone(),
+                    body: Box::new(go(body, functions, stack, &captured)?),
+                }
+            }
             E::Match { subject, arms } => E::Match {
                 subject: Box::new(go(subject, functions, stack, env)?),
                 arms: arms
@@ -588,7 +616,200 @@ fn expand_functions(
             | E::Table { .. } => expr.clone(),
         })
     }
+
+    fn apply_function_value(
+        value: &ast::Expr,
+        args: &[ast::Expr],
+        functions: &HashMap<String, ast::FunctionDecl>,
+        stack: &mut Vec<String>,
+        env: &HashMap<String, ast::Expr>,
+    ) -> Result<ast::Expr, String> {
+        use ast::Expr as E;
+        match value {
+            E::Ident(name) if functions.contains_key(name) => go(
+                &E::Call {
+                    name: name.clone(),
+                    args: args.to_vec(),
+                },
+                functions,
+                stack,
+                env,
+            ),
+            E::Lambda { params, body } => {
+                if params.len() != args.len() {
+                    return Err(format!(
+                        "lambda expects {} argument(s), got {}",
+                        params.len(),
+                        args.len()
+                    ));
+                }
+                let local = params
+                    .iter()
+                    .cloned()
+                    .zip(args.iter().cloned())
+                    .collect::<HashMap<_, _>>();
+                go(body, functions, stack, &local)
+            }
+            E::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => Ok(E::If {
+                condition: Box::new(go(condition, functions, stack, env)?),
+                then_branch: Box::new(apply_function_value(
+                    then_branch,
+                    args,
+                    functions,
+                    stack,
+                    env,
+                )?),
+                else_branch: Box::new(apply_function_value(
+                    else_branch,
+                    args,
+                    functions,
+                    stack,
+                    env,
+                )?),
+            }),
+            _ => Err("function value must resolve to a named function or lambda".to_string()),
+        }
+    }
+
     go(expr, functions, stack, &HashMap::new())
+}
+
+fn is_function_value(expr: &ast::Expr, functions: &HashMap<String, ast::FunctionDecl>) -> bool {
+    match expr {
+        ast::Expr::Ident(name) => functions.contains_key(name),
+        ast::Expr::Lambda { .. } => true,
+        ast::Expr::If {
+            then_branch,
+            else_branch,
+            ..
+        } => is_function_value(then_branch, functions) && is_function_value(else_branch, functions),
+        _ => false,
+    }
+}
+
+/// Evaluate recursive scalar calls only when all arguments are compile-time
+/// constants. This permits pure recursion without introducing a database UDF.
+fn eval_const_function(
+    name: &str,
+    args: &[ast::Expr],
+    functions: &HashMap<String, ast::FunctionDecl>,
+    fuel: &mut usize,
+) -> Result<Option<ast::Expr>, String> {
+    if *fuel == 0 {
+        return Err("compile-time recursive evaluation exceeded 10000 calls".to_string());
+    }
+    *fuel -= 1;
+    let Some(function) = functions.get(name) else {
+        return Ok(None);
+    };
+    if args.len() != function.params.len() {
+        return Ok(None);
+    }
+    let mut values = HashMap::new();
+    for (param, arg) in function.params.iter().zip(args) {
+        let Some(value) = eval_const_expr(arg, &HashMap::new(), functions, fuel)? else {
+            return Ok(None);
+        };
+        values.insert(param.name.clone(), value);
+    }
+    eval_const_expr(&function.body, &values, functions, fuel)
+}
+
+fn eval_const_expr(
+    expr: &ast::Expr,
+    env: &HashMap<String, ast::Expr>,
+    functions: &HashMap<String, ast::FunctionDecl>,
+    fuel: &mut usize,
+) -> Result<Option<ast::Expr>, String> {
+    use ast::{BinaryOp as B, Expr as E};
+    let value = match expr {
+        E::Int(_) | E::String(_) | E::Bool(_) => expr.clone(),
+        E::Ident(name) => match env.get(name) {
+            Some(value) => value.clone(),
+            None => return Ok(None),
+        },
+        E::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let Some(condition) = eval_const_expr(condition, env, functions, fuel)? else {
+                return Ok(None);
+            };
+            match condition {
+                E::Bool(true) => return eval_const_expr(then_branch, env, functions, fuel),
+                E::Bool(false) => return eval_const_expr(else_branch, env, functions, fuel),
+                _ => return Ok(None),
+            }
+        }
+        E::Unary {
+            op: ast::UnaryOp::Not,
+            expr,
+        } => {
+            let Some(E::Bool(value)) = eval_const_expr(expr, env, functions, fuel)? else {
+                return Ok(None);
+            };
+            E::Bool(!value)
+        }
+        E::Binary { left, op, right } => {
+            let Some(left) = eval_const_expr(left, env, functions, fuel)? else {
+                return Ok(None);
+            };
+            let Some(right) = eval_const_expr(right, env, functions, fuel)? else {
+                return Ok(None);
+            };
+            match (left, right) {
+                (E::Int(a), E::Int(b)) => match op {
+                    B::Add => E::Int(a.checked_add(b).ok_or("constant integer overflow")?),
+                    B::Sub => E::Int(a.checked_sub(b).ok_or("constant integer overflow")?),
+                    B::Mul => E::Int(a.checked_mul(b).ok_or("constant integer overflow")?),
+                    B::Div if b != 0 => E::Int(a / b),
+                    B::Div => {
+                        return Err("division by zero in recursive constant function".to_string());
+                    }
+                    B::Eq => E::Bool(a == b),
+                    B::NotEq => E::Bool(a != b),
+                    B::Lt => E::Bool(a < b),
+                    B::Lte => E::Bool(a <= b),
+                    B::Gt => E::Bool(a > b),
+                    B::Gte => E::Bool(a >= b),
+                    _ => return Ok(None),
+                },
+                (E::Bool(a), E::Bool(b)) => match op {
+                    B::And => E::Bool(a && b),
+                    B::Or => E::Bool(a || b),
+                    B::Eq => E::Bool(a == b),
+                    B::NotEq => E::Bool(a != b),
+                    _ => return Ok(None),
+                },
+                (E::String(a), E::String(b)) => match op {
+                    B::Eq => E::Bool(a == b),
+                    B::NotEq => E::Bool(a != b),
+                    _ => return Ok(None),
+                },
+                _ => return Ok(None),
+            }
+        }
+        E::Call { name, args } if functions.contains_key(name) => {
+            let mut values = Vec::new();
+            for arg in args {
+                let Some(value) = eval_const_expr(arg, env, functions, fuel)? else {
+                    return Ok(None);
+                };
+                values.push(value);
+            }
+            let Some(value) = eval_const_function(name, &values, functions, fuel)? else {
+                return Ok(None);
+            };
+            value
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
 }
 
 /// Lower a type declaration into an IR schema template.
@@ -2149,7 +2370,7 @@ table<Sale>("SALES") |> select { CATEGORY = classify(.AMOUNT) }
     }
 
     #[test]
-    fn validates_function_return_annotations_and_rejects_unused_recursion() {
+    fn validates_function_return_annotations_and_requires_recursive_annotations() {
         let mismatch =
             parse_file("fn wrong(x: Int) -> String = x\ntype T = { X: Int }\ntable<T>(\"T\")")
                 .expect("parse");
@@ -2159,12 +2380,43 @@ table<Sale>("SALES") |> select { CATEGORY = classify(.AMOUNT) }
                 .contains("declares return type String")
         );
         let recursive =
-            parse_file("fn loop(x: Int) -> Int = loop(x)\ntype T = { X: Int }\ntable<T>(\"T\")")
+            parse_file("fn loop(x: Int) = loop(x)\ntype T = { X: Int }\ntable<T>(\"T\")")
                 .expect("parse");
         assert!(
             lower_file(&recursive)
                 .unwrap_err()
-                .contains("recursive function `loop`")
+                .contains("recursive function `loop` must declare a return type")
+        );
+    }
+
+    #[test]
+    fn unrolls_recursive_scalar_calls_with_constant_arguments() {
+        let source = r#"fn factorial(n: Int) -> Int =
+    if n <= 1 then 1 else n * factorial(n - 1)
+
+type Row = { VALUE: Int }
+table<Row>("ROWS") |> map(r -> { VALUE = factorial(5) })
+"#;
+        let file = parse_file(source).expect("parse recursive function");
+        let plans = lower_file(&file).expect("unroll constant recursion");
+        let sql = crate::sql::emit_sql(&plans[0]).expect("emit recursive SQL");
+        assert!(!sql.contains("FACTORIAL"), "{sql}");
+        assert!(sql.contains("120"), "{sql}");
+    }
+
+    #[test]
+    fn rejects_runtime_recursive_calls_that_cannot_be_inlined() {
+        let source = r#"fn count_down(n: Int) -> Int =
+    if n <= 0 then 0 else count_down(n - 1)
+
+type Row = { VALUE: Int }
+table<Row>("ROWS") |> map(r -> { VALUE = count_down(r.VALUE) })
+"#;
+        let file = parse_file(source).expect("parse recursive query function");
+        let error = lower_file(&file).unwrap_err();
+        assert!(
+            error.contains("runtime recursion cannot be represented in SQL"),
+            "{error}"
         );
     }
 
@@ -2198,6 +2450,42 @@ table<Row>("ROWS") |> map(r -> { VALUE = apply(increment, r.VALUE) })
         let plans = lower_file(&file).expect("lower higher-order example");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
         assert!(sql.contains("(t0.VALUE + 1) AS VALUE"), "{sql}");
+    }
+
+    #[test]
+    fn inlines_closures_and_runtime_function_choice_at_call_sites() {
+        let source = r#"fn apply(f: Function, x: Int) = f(x)
+fn increment(x: Int) -> Int = x + 1
+fn double(x: Int) -> Int = x * 2
+
+type Row = { VALUE: Int, USE_INCREMENT: Bool, OFFSET: Int }
+table<Row>("ROWS") |> map(r -> {
+    CAPTURED = apply(x -> x + r.OFFSET, r.VALUE),
+    CHOSEN = apply(if r.USE_INCREMENT then increment else double, r.VALUE)
+})
+"#;
+        let file = parse_file(source).expect("parse closure example");
+        let plans = lower_file(&file).expect("lower closure example");
+        let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
+        assert!(sql.contains("t0.VALUE + t0.OFFSET"), "{sql}");
+        assert!(
+            sql.contains("CASE WHEN t0.USE_INCREMENT THEN (t0.VALUE + 1) ELSE (t0.VALUE * 2) END"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn relational_functions_can_accept_and_inline_closures() {
+        let source = r#"fn map_amount(rows, transform: Function) =
+    rows |> map(r -> { AMOUNT = transform(r.AMOUNT) })
+
+type Sale = { AMOUNT: Int }
+table<Sale>("SALES") |> map_amount(x -> x + 1)
+"#;
+        let file = parse_file(source).expect("parse relational closure");
+        let plans = lower_file(&file).expect("lower relational closure");
+        let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
+        assert!(sql.contains("(t0.AMOUNT + 1) AS AMOUNT"), "{sql}");
     }
 
     #[test]
@@ -2244,6 +2532,21 @@ table<Refund>("REFUNDS") |> positive_amount
                 .collect::<Vec<_>>(),
             ["ID", "AMOUNT", "REASON"]
         );
+    }
+
+    #[test]
+    fn row_polymorphic_function_accepts_multiple_differently_shaped_inputs() {
+        let source = r#"fn join_by_id(left, right) =
+    left |> inner_join(right, (l, r) -> l.ID == r.ID)
+
+type LeftRow = { ID: Int, LEFT_VALUE: String }
+type RightRow = { ID: Int, RIGHT_VALUE: Decimal }
+table<LeftRow>("LEFT_ROWS") |> join_by_id(table<RightRow>("RIGHT_ROWS"))
+"#;
+        let file = parse_file(source).expect("parse multi-row generic function");
+        let plans = lower_file(&file).expect("lower multi-row generic function");
+        assert!(matches!(plans[0], ir::Relation::Join { .. }));
+        assert_eq!(plans[0].schema().len(), 4);
     }
 
     #[test]

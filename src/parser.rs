@@ -711,7 +711,7 @@ fn call_expr(input: &mut &str) -> ModalResult<Expr> {
     let _ = ws.parse_next(input)?;
     let args = delimited(
         ('(', ws),
-        separated(0.., expr, (ws, ',', ws)),
+        separated(0.., arg_expr, (ws, ',', ws)),
         (ws, opt(','), ws, ')'),
     )
     .parse_next(input)?;

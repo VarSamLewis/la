@@ -1,0 +1,26 @@
+-- Compose relational functions into one query plan; no intermediate SQL runs.
+fn positive_sales(sales: Table<Sale>) -> Table<Sale> =
+    sales |> filter(.AMOUNT > 0)
+
+fn customer_revenue(sales: Table<Sale>) -> Table<CustomerRevenue> =
+    sales
+        |> group_by(.CUSTOMER_ID)
+        |> aggregate {
+            REVENUE = sum(.AMOUNT)
+        }
+
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+type CustomerRevenue = {
+    CUSTOMER_ID: Int,
+    REVENUE: Decimal
+}
+
+table<Sale>("SALES")
+    |> positive_sales
+    |> customer_revenue
+    |> order_by(desc(.REVENUE))

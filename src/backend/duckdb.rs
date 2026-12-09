@@ -33,6 +33,15 @@ impl DuckDbBackend {
         Ok(backend)
     }
 
+    /// Optimize plans against this already-open connection, preserving session
+    /// state for long-lived clients such as the REPL.
+    pub fn optimize_plans(&self, plans: &[ir::Relation]) -> Result<Vec<ir::Relation>, String> {
+        plans
+            .iter()
+            .map(|plan| self.optimize_plan(plan))
+            .collect()
+    }
+
     fn table_columns(&self, table: &str) -> Result<Vec<(String, String)>, String> {
         let mut statement = self.connection.prepare(
             "SELECT column_name, data_type FROM information_schema.columns WHERE upper(table_name) = upper(?) ORDER BY ordinal_position"

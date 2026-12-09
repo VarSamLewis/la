@@ -35,6 +35,23 @@ fn main() {
     // Collect command-line arguments, skipping argv[0] (the program name).
     let args: Vec<String> = env::args().skip(1).collect();
 
+    if args.first().is_some_and(|arg| arg == "repl") {
+        let rest = &args[1..];
+        if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+            println!("usage: la repl [database.duckdb]");
+            return;
+        }
+        if rest.len() > 1 {
+            eprintln!("usage: la repl [database.duckdb]");
+            process::exit(2);
+        }
+        if let Err(err) = la::repl::run() {
+            eprintln!("REPL error: {err}");
+            process::exit(1);
+        }
+        return;
+    }
+
     // Handle informational flags before requiring a command or source file.
     // These flags intentionally work on their own, like conventional CLI tools.
     let informational_args = args

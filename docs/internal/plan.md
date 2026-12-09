@@ -76,6 +76,25 @@ Database engines provide execution, optimisation, storage, parallelism and IO. L
 
 Backend-specific capabilities would be tracked by the compiler, allowing portable functions to work across databases while still exposing specialised functionality.
 
+## REPL roadmap
+
+The initial interactive REPL uses `rustyline` for line editing, arrow-key
+navigation, and history. Input accumulates across Enter presses, so La
+expressions and pipelines can span multiple lines. Lines without a terminating
+`;` request continuation; the accumulated submission is evaluated when a line
+ends in `;`. EOF with a nonempty unterminated buffer reports an incomplete
+submission. The semicolon is REPL framing syntax and is removed before passing
+source to the existing parser.
+
+Each completed submission is a standalone La source unit: type and function
+declarations and `let` bindings are scoped to that submission. The REPL keeps a
+single DuckDB connection for the session, defaulting to `:memory:`; a database
+path may be selected when starting it. Database objects/state persist between
+submissions, but La declarations do not. Query evaluation follows the normal
+parse, validation, catalog/plan lowering, SQL emission, and execution path. A
+failed submission reports its diagnostic and leaves the input loop available
+for the next submission. EOF or an explicit quit command exits.
+
 ## **Primary use cases**
 
 **Data engineering**

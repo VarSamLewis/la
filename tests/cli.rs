@@ -19,6 +19,17 @@ fn help_is_available_without_a_source_file() {
     assert!(stdout.contains("la [--verbose] parse [--show] <file.la>"));
     assert!(stdout.contains("-V, --version"));
     assert!(stdout.contains("--verbose"));
+    assert!(stdout.contains("la repl [database.duckdb]"));
+}
+
+#[test]
+fn repl_help_does_not_open_a_database_or_terminal() {
+    let output = la()
+        .args(["repl", "--help"])
+        .output()
+        .expect("run repl help");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("usage: la repl [database.duckdb]"));
 }
 
 #[test]

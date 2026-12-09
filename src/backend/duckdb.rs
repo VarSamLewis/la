@@ -36,10 +36,7 @@ impl DuckDbBackend {
     /// Optimize plans against this already-open connection, preserving session
     /// state for long-lived clients such as the REPL.
     pub fn optimize_plans(&self, plans: &[ir::Relation]) -> Result<Vec<ir::Relation>, String> {
-        plans
-            .iter()
-            .map(|plan| self.optimize_plan(plan))
-            .collect()
+        plans.iter().map(|plan| self.optimize_plan(plan)).collect()
     }
 
     fn table_columns(&self, table: &str) -> Result<Vec<(String, String)>, String> {

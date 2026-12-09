@@ -10,6 +10,7 @@ language features, see [feature status](../internal/status.md).
 | `la parse` | Validate a `.la` file | No | Implemented (v0) |
 | `la compile` | Check against DuckDB catalog and emit SQL | Yes (DuckDB database for catalog checks) | Implemented (v0) |
 | `la run` | Compile and execute against DuckDB | Yes (DuckDB CLI/database) | Implemented (v0) |
+| `la repl [database.duckdb]` | Interactively compile and execute La submissions | Optional; defaults to `:memory:` | Implemented |
 
 ## Build profiles
 
@@ -75,6 +76,25 @@ nix develop -c cargo run -- run --native-adts examples/payload_adt_native.la exa
 When the catalog contains a compatible native `STRUCT`, DuckDB uses it
 automatically. `--native-adts` makes that representation mandatory and errors
 if the requested native schema is absent or incompatible.
+
+## `la repl`
+
+```sh
+la repl [database.duckdb]
+```
+
+Starts an interactive session using `rustyline` for line editing, arrow keys,
+and history. Enter a La submission over one or more lines and terminate it with
+a semicolon on its final line. Pressing Enter on earlier lines continues the
+submission. The REPL strips the framing semicolon before parsing. EOF with an
+unfinished submission reports an error; `Ctrl-C` cancels the current buffer.
+Use `:quit` or `:q` to exit.
+
+Each submission is a standalone La source unit, so declarations and `let`
+bindings do not persist between submissions. The DuckDB connection does persist
+for the session. It defaults to `:memory:` or uses the optional database path.
+Query results and diagnostics are printed in the terminal. `:sql` displays the
+most recently generated SQL, and `:help` lists interactive commands.
 
 The check pipeline is:
 

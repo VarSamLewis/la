@@ -9,7 +9,9 @@ pub fn run(database: &str) -> Result<(), String> {
     let mut editor = DefaultEditor::new().map_err(|err| err.to_string())?;
     let backend = crate::backend::duckdb::DuckDbBackend::open(database)?;
     println!("La REPL — enter :help for help, :quit to exit");
+    println!("Connected to DuckDB database: {database}");
     let mut pending = String::new();
+    let mut last_sql = Vec::new();
 
     loop {
         let prompt = if pending.is_empty() { "la> " } else { "...> " };
@@ -20,7 +22,21 @@ pub fn run(database: &str) -> Result<(), String> {
                     break;
                 }
                 if pending.is_empty() && line == ":help" {
-                    println!("Enter a La submission ending in ';'. Lines before the terminator continue the input. Use :quit to exit.");
+                    println!("Enter a La submission ending in ';'. Lines before the terminator continue input.");
+                    println!("Commands: :sql shows the most recent SQL; :quit exits.");
+                    continue;
+                }
+                if pending.is_empty() && line == ":sql" {
+                    if last_sql.is_empty() {
+                        println!("No query has been compiled yet.");
+                    } else {
+                        for (index, sql) in last_sql.iter().enumerate() {
+                            if last_sql.len() > 1 {
+                                println!("-- query {}", index + 1);
+                            }
+                            println!("{sql}");
+                        }
+                    }
                     continue;
                 }
                 if line.is_empty() && pending.is_empty() {
@@ -48,9 +64,19 @@ pub fn run(database: &str) -> Result<(), String> {
                     .map_err(|err| err.to_string())?;
                 match crate::check::check_source(&source, |_| {}) {
                     Ok(_) => match evaluate(&source, &backend) {
-                        Ok(results) => {
-                            for result in results {
-                                println!("{result}");
+                        Ok((queries, results)) => {
+                            last_sql = queries;
+                            for (index, result) in results.iter().enumerate() {
+                                if results.len() > 1 {
+                                    println!("== Result {} ==", index + 1);
+                                } else {
+                                    println!("== Result ==");
+                                }
+                                if result.is_empty() {
+                                    println!("Statement executed successfully.");
+                                } else {
+                                    println!("{result}");
+                                }
                             }
                         }
                         Err(err) => eprintln!("error: {err}"),
@@ -77,7 +103,7 @@ pub fn run(database: &str) -> Result<(), String> {
 fn evaluate(
     source: &str,
     backend: &crate::backend::duckdb::DuckDbBackend,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
     let checked = crate::check::check_source(source, |_| {})?;
     let plans = backend.optimize_plans(&checked.plans)?;
     backend.check_catalog(&plans)?;
@@ -85,7 +111,9 @@ fn evaluate(
         .iter()
         .map(crate::sql::emit_sql)
         .collect::<Result<Vec<_>, _>>()?;
-    sql.iter()
+    let results = sql
+        .iter()
         .map(|query| backend.run(query))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((sql, results))
 }

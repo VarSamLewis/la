@@ -7,7 +7,9 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 
 - Strict source formatting checks, `--` line comments, and `/* ... */` block
   comments.
-- Record schemas with `Int`, `Decimal`, `Bool`, and `String` fields.
+- Record schemas with `Int`, `Decimal`, `Float`, `Bool`, and `String` fields;
+  scalar nullability annotations use `?` and `null` equality checks lower to
+  SQL `IS NULL` / `IS NOT NULL`.
 - Table bindings and relational pipelines.
 - Joins, filters, projections, grouping, aggregates, sorting, limits, and
   distinct queries.
@@ -18,13 +20,17 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 - `parse`, `compile`, and `run`. Generated SQL is written to
   `target/<source-name>.sql` by `compile` and `run`.
 
+Nullable scalar support is currently limited and is not full nullability
+propagation or runtime validation of declared non-null fields. La type
+declarations also do not create DDL constraints. See the [type reference](../reference/types.md).
+
 ## Language specification roadmap
 
 | Construct | Purpose | v0.0.1 status |
 | --- | --- | --- |
 | `let` | Immutable bindings | **Supported** for relation bindings |
 | `fn` | Pure scalar and relational functions | **Partially supported**: scalar/table functions inline, static higher-order calls and closures, compile-time constant recursion, and structural row constraints per call site |
-| `type` | Algebraic data types | **Partially supported**: records, enum-only ADTs, flattened payload ADTs, and scalar/nested constructors |
+| `type` | Algebraic data types | **Partially supported**: records, transparent aliases, enum-only ADTs, flattened payload ADTs, and scalar/nested constructors |
 | `match` | Pattern matching and branching | **Partially supported**: exhaustive and wildcard matches, guards, nested payloads, constructed/computed subjects, and DuckDB runtime ADT validation |
 | `if` | Conditional expressions | **Supported** in scalar expressions; emits SQL `CASE` |
 | `do` | Effect sequencing | Planned |
@@ -59,6 +65,8 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 ## Documentation map
 
 - [Language syntax](../reference/syntax.md)
+- [Types and schemas](../reference/types.md)
+- [Relational operators](../reference/operators.md)
 - [Compiler IR](ir.md)
 - [La → SQL lowering](lowering.md)
 - [CLI commands](../reference/cli.md)

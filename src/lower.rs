@@ -23,9 +23,20 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     let mut types: HashMap<String, Vec<ir::Field>> = HashMap::new();
     let mut enums: HashMap<String, Vec<String>> = HashMap::new();
     let mut variants: HashMap<String, VariantInfo> = HashMap::new();
+    let mut aliases: HashMap<String, String> = HashMap::new();
     let mut bindings: HashMap<String, ir::Relation> = HashMap::new();
     let mut plans = Vec::new();
     let mut alias_counter = 0usize;
+
+    for item in &file.items {
+        if let ast::Item::TypeDecl(decl) = item {
+            if let ast::TypeDeclBody::Alias(target) = &decl.body {
+                if aliases.insert(decl.name.clone(), target.name.clone()).is_some() {
+                    return Err(format!("duplicate type `{}`", decl.name));
+                }
+            }
+        }
+    }
 
     let mut functions: HashMap<String, ast::FunctionDecl> = HashMap::new();
     // Signatures are collected before lowering queries so declarations can be
@@ -124,9 +135,10 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
             ast::Item::Function(_) => {}
             ast::Item::TypeDecl(decl) => match &decl.body {
                 ast::TypeDeclBody::Record(_) => {
-                    let schema = lower_type_decl(decl, &enums, &variants)?;
+                    let schema = lower_type_decl(decl, &enums, &variants, &aliases)?;
                     types.insert(decl.name.clone(), schema);
                 }
+                ast::TypeDeclBody::Alias(_) => {}
                 ast::TypeDeclBody::Enum(declared_variants) => {
                     if declared_variants.is_empty() {
                         return Err(format!(
@@ -147,11 +159,12 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
                         }
                         let mut payload = Vec::new();
                         for field in &variant.fields {
-                            let ty = ir::Type::from_name(&field.ty.name)
+                            let resolved = resolve_type_name(&field.ty.name, &aliases)?;
+                            let ty = ir::Type::from_name(&resolved)
                                 .or_else(|| {
                                     enums
-                                        .contains_key(&field.ty.name)
-                                        .then(|| ir::Type::Adt(field.ty.name.clone()))
+                                        .contains_key(&resolved)
+                                        .then(|| ir::Type::Adt(resolved.clone()))
                                 })
                                 .ok_or_else(|| {
                                     format!("unknown payload type `{}`", field.ty.name)
@@ -611,6 +624,7 @@ fn expand_functions(
             | E::String(_)
             | E::Int(_)
             | E::Bool(_)
+            | E::Null
             | E::ColumnRef(_)
             | E::QualifiedColumn { .. }
             | E::Table { .. } => expr.clone(),
@@ -812,6 +826,18 @@ fn eval_const_expr(
     Ok(Some(value))
 }
 
+fn resolve_type_name(name: &str, aliases: &HashMap<String, String>) -> Result<String, String> {
+    let mut current = name.to_string();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(next) = aliases.get(&current) {
+        if !seen.insert(current.clone()) {
+            return Err(format!("cyclic type alias involving `{name}`"));
+        }
+        current = next.clone();
+    }
+    Ok(current)
+}
+
 /// Lower a type declaration into an IR schema template.
 ///
 /// The `relation` field on each IR field is left empty here; it gets filled in
@@ -820,6 +846,7 @@ fn lower_type_decl(
     decl: &ast::TypeDecl,
     enums: &HashMap<String, Vec<String>>,
     variants: &HashMap<String, VariantInfo>,
+    aliases: &HashMap<String, String>,
 ) -> Result<Vec<ir::Field>, String> {
     let mut fields = Vec::new();
     let ast::TypeDeclBody::Record(declared_fields) = &decl.body else {
@@ -829,7 +856,10 @@ fn lower_type_decl(
         ));
     };
     for field in declared_fields {
-        if let Some(enum_variants) = enums.get(&field.ty.name) {
+        let nullable = field.ty.name.ends_with('?');
+        let base_name = field.ty.name.trim_end_matches('?');
+        let resolved = resolve_type_name(base_name, aliases)?;
+        if let Some(enum_variants) = enums.get(&resolved) {
             let make_definition = |name: &str, names: &[String]| ir::AdtDefinition {
                 name: name.to_string(),
                 variants: names
@@ -846,14 +876,15 @@ fn lower_type_decl(
                 .iter()
                 .map(|(name, names)| make_definition(name, names))
                 .collect::<Vec<_>>();
-            let definition = make_definition(&field.ty.name, enum_variants);
+            let definition = make_definition(&resolved, enum_variants);
             let mapping =
                 crate::physical::flatten_adt_field("", &field.name, &definition, &definitions)?;
             fields.extend(mapping.columns);
             continue;
         }
-        let ty = ir::Type::from_name(&field.ty.name)
+        let ty = ir::Type::from_name(&resolved)
             .ok_or_else(|| format!("unknown type `{}` in type `{}`", field.ty.name, decl.name))?;
+        let ty = if nullable { ir::Type::Nullable(Box::new(ty)) } else { ty };
         fields.push(ir::Field {
             relation: String::new(),
             name: field.name.clone(),
@@ -1479,6 +1510,7 @@ fn lower_scalar_expr_with_bindings(
         ast::Expr::Int(v) => Ok(ir::Expr::Literal(ir::Literal::Int(*v))),
         ast::Expr::String(s) => Ok(ir::Expr::Literal(ir::Literal::String(s.clone()))),
         ast::Expr::Bool(v) => Ok(ir::Expr::Literal(ir::Literal::Bool(*v))),
+        ast::Expr::Null => Ok(ir::Expr::Literal(ir::Literal::Null)),
         ast::Expr::Ident(variant) => {
             if let Some(value) = bindings.get(variant) {
                 return Ok(value.clone());
@@ -1497,6 +1529,17 @@ fn lower_scalar_expr_with_bindings(
         ast::Expr::Binary { left, op, right } => {
             let left = lower_scalar_expr_with_bindings(left, scope, variants, bindings)?;
             let right = lower_scalar_expr_with_bindings(right, scope, variants, bindings)?;
+            if matches!(op, ast::BinaryOp::Eq | ast::BinaryOp::NotEq)
+                && (matches!(left, ir::Expr::Literal(ir::Literal::Null))
+                    || matches!(right, ir::Expr::Literal(ir::Literal::Null)))
+            {
+                let (value, negated) = if matches!(left, ir::Expr::Literal(ir::Literal::Null)) {
+                    (right, matches!(op, ast::BinaryOp::NotEq))
+                } else {
+                    (left, matches!(op, ast::BinaryOp::NotEq))
+                };
+                return Ok(is_null(value, negated));
+            }
             let op = match op {
                 ast::BinaryOp::Eq => ir::BinaryOp::Eq,
                 ast::BinaryOp::NotEq => ir::BinaryOp::NotEq,
@@ -2177,6 +2220,7 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             ir::Literal::Int(_) => ir::Type::Int,
             ir::Literal::String(_) => ir::Type::String,
             ir::Literal::Bool(_) => ir::Type::Bool,
+            ir::Literal::Null => return Err("null has no standalone type".to_string()),
             ir::Literal::Enum { ty, .. } => ir::Type::Enum(ty.clone()),
         }),
         ir::Expr::Call { function, args } => {

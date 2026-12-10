@@ -217,6 +217,8 @@ fn duckdb_scalar_type(ty: &ir::Type) -> &'static str {
     match ty {
         ir::Type::Int => "integer",
         ir::Type::Decimal => "decimal",
+        ir::Type::Float => "float",
+        ir::Type::Nullable(inner) => duckdb_scalar_type(inner),
         ir::Type::Bool => "boolean",
         ir::Type::String | ir::Type::Enum(_) => "varchar",
         ir::Type::Adt(_) => "struct",
@@ -567,6 +569,8 @@ fn types_compatible(la_ty: &ir::Type, duckdb_ty: &str) -> bool {
         ir::Type::Decimal => ["DECIMAL", "NUMERIC", "DOUBLE", "REAL", "FLOAT"]
             .iter()
             .any(|kind| db.contains(kind)),
+        ir::Type::Float => ["FLOAT", "REAL", "DOUBLE"].iter().any(|kind| db.contains(kind)),
+        ir::Type::Nullable(inner) => types_compatible(inner, duckdb_ty),
         ir::Type::Bool => db.contains("BOOL"),
         ir::Type::String => db.contains("CHAR") || db.contains("TEXT") || db.contains("STRING"),
         ir::Type::Enum(_) => db.contains("CHAR") || db.contains("TEXT") || db.contains("STRING"),

@@ -63,6 +63,8 @@ pub struct TypeDecl {
 pub enum TypeDeclBody {
     /// A row/schema declaration: `{ FIELD: Type, ... }`.
     Record(Vec<Field>),
+    /// A transparent alias such as `type SaleId = Int`.
+    Alias(TypeRef),
     /// An algebraic data type: `Pending | Card { last4: String }`.
     Enum(Vec<VariantDecl>),
 }
@@ -125,6 +127,7 @@ pub enum Expr {
 
     /// A boolean literal, e.g. `true` or `false`.
     Bool(bool),
+    Null,
 
     /// An unqualified column reference in pipeline context, e.g. `.AMOUNT`.
     ColumnRef(String),

@@ -184,6 +184,11 @@ fn type_decl(input: &mut &str) -> ModalResult<TypeDecl> {
             )
             .parse_next(input)?,
         )
+    } else if !matches!(
+        input.trim_start().split_whitespace().nth(1),
+        Some("|") | Some("{")
+    ) {
+        TypeDeclBody::Alias(type_ref.parse_next(input)?)
     } else {
         TypeDeclBody::Enum(separated(1.., variant_decl, (ws, '|', ws)).parse_next(input)?)
     };
@@ -225,7 +230,7 @@ fn field(input: &mut &str) -> ModalResult<Field> {
 ///
 /// For v0 this is just an identifier like `Int` or `Decimal`.
 fn type_ref(input: &mut &str) -> ModalResult<TypeRef> {
-    let name = ident.parse_next(input)?;
+    let mut name = ident.parse_next(input)?;
     let _ = ws.parse_next(input)?;
     if name == "Table" && input.starts_with('<') {
         let inner = delimited(('<', ws), ident, (ws, '>')).parse_next(input)?;
@@ -233,6 +238,10 @@ fn type_ref(input: &mut &str) -> ModalResult<TypeRef> {
             name: format!("Table<{inner}>"),
         })
     } else {
+        if input.starts_with('?') {
+            let _ = '?'.parse_next(input)?;
+            name.push('?');
+        }
         Ok(TypeRef { name })
     }
 }
@@ -556,6 +565,7 @@ fn primary_expr(input: &mut &str) -> ModalResult<Expr> {
             column_ref,
             table_expr,
             bool_lit,
+            null_lit,
         )),
         alt((
             call_expr,
@@ -566,6 +576,10 @@ fn primary_expr(input: &mut &str) -> ModalResult<Expr> {
         )),
     ))
     .parse_next(input)
+}
+
+fn null_lit(input: &mut &str) -> ModalResult<Expr> {
+    keyword_boundary(input, "null").map(|_| Expr::Null)
 }
 
 fn constructor_expr(input: &mut &str) -> ModalResult<Expr> {

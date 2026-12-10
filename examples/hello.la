@@ -1,0 +1,8 @@
+type Customer = {
+    CUSTOMER_ID: Int,
+    NAME: String
+}
+
+table<Customer>("CUSTOMER")
+    |> select(1)
+    |> limit(1)

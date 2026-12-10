@@ -1,41 +1,36 @@
 # From an empty file to `SELECT 1`
 
-In this tutorial, we will write a tiny La query, run it against the bundled
-DuckDB database, and see the result `1`.
+In this tutorial, we will write a tiny La query and see the SQL it describes:
+a query that returns `1`.
 
-From the repository root, create an empty `hello.la` file, then replace its
-contents with:
+For the tutorial, you need:
+
+- The La programming language as a downloaded `la` executable, available from
+  your terminal.
+- A text editor for creating `hello.la`.
+- If you want to execute the query, a DuckDB database containing a `CUSTOMER`
+  table with `CUSTOMER_ID` and `NAME` columns. You can create one by following
+  [Prepare the tutorial database](prepare-sample-database.md).
+
+Create `hello.la` and describe the shape of its source table:
 
 ```la
 type Customer = {
     CUSTOMER_ID: Int,
     NAME: String
 }
+```
 
+Now add a source, select the constant `1`, and limit the result to one row:
+
+```la
 table<Customer>("CUSTOMER")
     |> select(1)
     |> limit(1)
 ```
 
-The table declaration gives La the shape of `CUSTOMER`. Now run the query:
-
-```bash
-nix develop -c cargo run -- run hello.la examples/v0.duckdb
-```
-
-Near the end, the result should look like this:
-
-```text
-== Result ==
-┌─────┐
-│ key │
-├─────┤
-│ 1   │
-└─────┘
-```
-
-You have taken a La source file all the way to an executed query. La also wrote
-the generated SQL to `target/hello.sql`; it should contain:
+Together, those declarations form the complete `hello.la` file. The SQL it
+describes is:
 
 ```sql
 SELECT
@@ -44,6 +39,7 @@ FROM CUSTOMER t0
 LIMIT 1;
 ```
 
-Notice that the query uses the declared table as its source, selects the
-constant `1`, and asks for only one row. For the available commands, see the
-[CLI reference](../reference/cli.md).
+Notice how each pipeline step appears in the query: `table<Customer>` names the
+source and its shape, `select(1)` creates the output column, and `limit(1)`
+keeps one row. For the syntax used here, see the
+[language reference](../reference/syntax.md).

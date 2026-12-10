@@ -473,6 +473,7 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
         ir::Expr::Column { relation, name } => Ok(format!("{relation}.{name}")),
         ir::Expr::Literal(lit) => Ok(match lit {
             ir::Literal::Int(v) => v.to_string(),
+            ir::Literal::Null => "NULL".to_string(),
             ir::Literal::Bool(v) => {
                 if *v {
                     "TRUE".to_string()

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f7f7f2" />
+    <meta name="description" content="Official language documentation and an in-browser SQL playground for La." />
+    <title>La — language documentation</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="La documentation home"><span class="brand-mark">la</span><span>La Docs</span></a>
+        <span class="topbar-note">Language guide &amp; SQL playground</span>
+        <a class="duckdb-link" href="https://duckdb.org/docs/1.4/clients/wasm/overview" target="_blank" rel="noreferrer">Powered by DuckDB-Wasm <span aria-hidden="true">↗</span></a>
+      </header>
+      <div class="workspace">
+        <aside class="sidebar" aria-label="Documentation navigation">
+          <label class="search-label" for="doc-search">Find a page</label>
+          <input id="doc-search" type="search" placeholder="Search docs…" autocomplete="off" />
+          <nav id="doc-nav"></nav>
+          <div class="sidebar-foot">La language documentation</div>
+        </aside>
+        <main id="doc-content" class="doc-content" tabindex="-1"></main>
+        <aside class="playground" aria-label="SQL playground">
+          <div class="playground-heading">
+            <div><span class="eyebrow">IN YOUR BROWSER</span><h2>SQL playground</h2></div>
+            <span id="db-status" class="status-pill"><i></i>Starting…</span>
+          </div>
+          <p class="playground-intro">Try a query against the same customer and sales rows from the tutorial database. The data stays in your browser.</p>
+          <div class="editor-wrap">
+            <div class="editor-toolbar"><span>SQL</span><button id="reset-query" type="button">Reset</button></div>
+            <textarea id="sql-input" spellcheck="false" aria-label="SQL query editor">SELECT c.NAME, SUM(s.AMOUNT) AS REVENUE
+FROM CUSTOMER AS c
+JOIN SALES AS s ON s.CUSTOMER_ID = c.CUSTOMER_ID
+GROUP BY c.NAME
+ORDER BY REVENUE DESC;</textarea>
+            <button id="run-query" class="run-button" type="button" disabled><span aria-hidden="true">▶</span> Run query <kbd>Ctrl + Enter</kbd></button>
+          </div>
+          <div class="results-heading"><h3>Results</h3><span id="result-count"></span></div>
+          <div id="query-output" class="query-output" aria-live="polite"><p class="muted">Initializing DuckDB in this browser…</p></div>
+          <p class="playground-foot">Powered by <a href="https://duckdb.org/docs/1.4/clients/wasm/overview" target="_blank" rel="noreferrer">DuckDB-Wasm 1.4</a></p>
+        </aside>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

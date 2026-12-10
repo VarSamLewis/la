@@ -6,12 +6,14 @@ Choose a page based on what you want to do:
 
 ## Tutorials — learn by doing
 
+- [Prepare the tutorial database](tutorial/prepare-sample-database.md) — create
+  the shared `tutorial.duckdb` file used by the other tutorials.
 - [From an empty file to `SELECT 1`](tutorial/hello-world.md) — create and run
   a tiny La query.
 
 ## How-to guides — accomplish a task
 
-- [Run an example against the bundled database](how-to/run-example.md).
+- [Filter rows with a reusable function](how-to/filter-with-a-function.md).
 
 ## Reference — look up details
 
@@ -23,4 +25,6 @@ Choose a page based on what you want to do:
 - [How La turns a query into SQL](explanation/compile-to-sql.md).
 
 Internal documentation: [status](internal/status.md), [IR](internal/ir.md),
-[lowering](internal/lowering.md), and [project plan](internal/plan.md).
+[lowering](internal/lowering.md), [development setup](internal/development.md),
+[documentation requirements](internal/documentation-requirements.md), and
+[project plan](internal/plan.md).

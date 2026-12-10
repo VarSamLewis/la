@@ -38,6 +38,7 @@
 
             # Useful CLI tools
             git
+            github-cli
             hyperfine
             perf
           ];

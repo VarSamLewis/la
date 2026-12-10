@@ -1,0 +1,139 @@
+# Relational operators
+
+La pipelines use `|>` to apply relational transformations in sequence. The
+compiler checks column references against the current input schema and emits a
+SQL query plan for DuckDB.
+
+## Table sources and bindings
+
+Use `table<Type>("TABLE_NAME")` to associate a declared record schema with a
+database table. Bind a source or pipeline with `let`:
+
+```la
+let customers = table<Customer>("CUSTOMER")
+let sales = table<Sale>("SALES")
+```
+
+Bindings are immutable and currently intended for relations. Top-level query
+expressions produce output plans in source order.
+
+## Column references
+
+- `.COLUMN` refers to a column in the current pipeline scope.
+- `alias.COLUMN` refers to a column qualified by a join/lambda binding.
+
+If multiple inputs have a column with the same name, an unqualified reference
+is ambiguous and rejected; qualify it explicitly.
+
+## Filter
+
+`filter(predicate)` and `where(predicate)` retain rows for which the predicate
+is true. The predicate must be Boolean.
+
+```la
+table<Sale>("SALES")
+|> filter(.AMOUNT > 0 and .STATUS != null)
+```
+
+`having(predicate)` is also accepted and is used for filtering aggregate
+results where applicable. SQL three-valued logic applies to nullable values.
+
+## Projection
+
+`select { OUTPUT = expression, ... }` and `project` produce a named projection:
+
+```la
+|> select {
+    SALE_ID = .ID,
+    TOTAL = .AMOUNT + .TAX
+}
+```
+
+`map(row -> { ... })` is projection syntax with explicit row qualification:
+
+```la
+|> map(sale -> {
+    SALE_ID = sale.ID,
+    TOTAL = sale.AMOUNT + sale.TAX
+})
+```
+
+Projection output consists of the fields listed in its body; it does not
+implicitly retain omitted columns. Positional `select(expr, ...)` / `project`
+forms are also supported where accepted by the current lowering rules.
+
+## Joins
+
+`left_join` and `inner_join` (also `join` for inner join) take a right relation
+and a two-parameter predicate lambda:
+
+```la
+table<Customer>("CUSTOMER")
+|> left_join(table<Sale>("SALES"), (customer, sale) ->
+    customer.CUSTOMER_ID == sale.CUSTOMER_ID)
+```
+
+The lambda names qualify fields from the left and right inputs. Left joins may
+produce SQL NULLs for right-side columns even if the right table schema declares
+them non-nullable.
+
+## Grouping and aggregation
+
+`group_by(key, ...)` specifies grouping keys. `aggregate { NAME = expression, ... }`
+projects group keys and aggregate results:
+
+```la
+table<Sale>("SALES")
+|> group_by(.CUSTOMER_ID)
+|> aggregate {
+    SALE_COUNT = count(),
+    TOTAL = sum(.AMOUNT),
+    AVERAGE = avg(.AMOUNT)
+}
+```
+
+Supported aggregate calls are `count()` / `count(expr)`, `sum(expr)`,
+`avg(expr)`, `min(expr)`, and `max(expr)`, subject to type/arity validation.
+The current numeric aggregate type support is centered on `Int` and `Decimal`;
+consult the compiler for exact validation of less common combinations.
+
+## Ordering and limits
+
+`order_by` and `sort` accept expressions, including `asc(expr)` and
+`desc(expr)`:
+
+```la
+|> order_by(desc(.DATE), asc(.ID))
+|> limit(20)
+```
+
+### Sort-key precedence
+
+Sort keys are applied in the order they appear. In the example, `.DATE` is the
+primary key (descending); `.ID` is the tie-breaker (ascending). Reversing the
+arguments reverses their priority. A key not wrapped in `asc(...)` or
+`desc(...)` uses the backend's default ascending order.
+
+La compiles the whole pipeline to SQL; it does not run each step procedurally.
+The pipeline's relational meaning is preserved in the generated query. Thus
+`order_by(...) |> limit(20)` means the query returns at most 20 rows from the
+requested ordering. A limit without an ordering does not specify which rows are
+chosen. The compiler or database may change the physical execution strategy
+when that preserves the query's meaning.
+
+`limit` takes a non-negative integer literal. `distinct()` removes duplicate
+output rows.
+
+## Composition with functions
+
+Named relational functions can be used as pipeline steps and are expanded into
+the caller's plan. Functions with untyped row parameters infer structural field
+requirements per call site. Scalar functions and higher-order function values
+are statically inlined/specialized; they are not database UDFs and cannot escape
+as query data.
+
+## SQL behavior
+
+The compiler targets DuckDB. It prioritizes correct query meaning over pretty
+SQL; composed pipelines may generate nested subqueries. Database execution,
+catalog behavior, and SQL NULL semantics remain those of DuckDB.

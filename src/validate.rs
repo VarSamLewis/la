@@ -405,6 +405,7 @@ fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, Str
             ir::Literal::Int(_) => ir::Type::Int,
             ir::Literal::String(_) => ir::Type::String,
             ir::Literal::Bool(_) => ir::Type::Bool,
+            ir::Literal::Null => return Err("null has no standalone type".to_string()),
             ir::Literal::Enum { ty, .. } => ir::Type::Enum(ty.clone()),
         }),
         ir::Expr::Call { function, args } => match function.as_str() {

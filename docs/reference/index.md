@@ -1,22 +1,30 @@
-# La language and CLI reference
+# La reference
 
-This is an entry point to the current v0 reference material, rather than a
-separate exhaustive specification.
+This reference documents the language and command-line behavior implemented by
+the current compiler. La is a statically checked query language that compiles
+relational pipelines to SQL; it does not have a general-purpose runtime.
 
-## Language
+## Language reference
 
-- [Surface syntax](syntax.md) — declarations, expressions, pipelines, and
-  runnable examples.
-- [Feature status](../internal/status.md) — implemented and deferred language constructs.
+- [Syntax and semantics](syntax.md): declarations, types, expressions,
+  pipelines, SQL lowering, and current limitations.
+- [Type system](types.md): scalar types, schemas, aliases, ADTs, nullability,
+  inference, and planned domain predicates.
+- [Relational operators](operators.md): joins, filtering, projection,
+  grouping, aggregation, sorting, and limits.
 
-## Compiler and command line
+## Tooling
 
-- [CLI commands](commands.md) — `parse`, `compile`, and `run`, flags, and build
-  profiles.
-- [Relational IR](../internal/ir.md) — the compiler's relational intermediate
-  representation.
-- [Lowering](../internal/lowering.md) — schema and physical representation decisions.
+- [CLI reference](cli.md): parsing, compiling, running, options, outputs, and
+  failure behavior.
 
-La's current validation target is DuckDB. `la parse` checks a source file
-without a database; `compile` and `run` also use a DuckDB database for catalog
-checks. Generated SQL is written under `target/`.
+## Scope and status
+
+The implemented backend is DuckDB. `parse` checks a source file without a
+database; `compile` and `run` consult a DuckDB catalog. La emits queries, not
+table-creation or migration DDL. In particular, a La schema declaration does
+not install database constraints or validate all existing rows.
+
+See [feature status](../internal/status.md) for a compact implementation
+overview, [lowering notes](../internal/lowering.md) for physical ADT mappings,
+and [the language plan](../internal/plan.md) for future direction.

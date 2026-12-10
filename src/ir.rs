@@ -9,6 +9,8 @@
 pub enum Type {
     Int,
     Decimal,
+    Float,
+    Nullable(Box<Type>),
     Bool,
     String,
     /// A closed enum represented as its declared type name.
@@ -23,6 +25,7 @@ impl Type {
         match name {
             "Int" => Some(Self::Int),
             "Decimal" => Some(Self::Decimal),
+            "Float" => Some(Self::Float),
             "Bool" => Some(Self::Bool),
             "String" => Some(Self::String),
             _ => None,
@@ -34,6 +37,8 @@ impl Type {
         match self {
             Type::Int => "Int",
             Type::Decimal => "Decimal",
+            Type::Float => "Float",
+            Type::Nullable(inner) => inner.as_str(),
             Type::Bool => "Bool",
             Type::String => "String",
             Type::Enum(name) => name,
@@ -161,6 +166,7 @@ pub enum Literal {
     Int(i64),
     String(String),
     Bool(bool),
+    Null,
     Enum { ty: String, variant: String },
 }
 

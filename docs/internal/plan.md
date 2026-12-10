@@ -94,6 +94,27 @@ submissions, but La declarations do not. Query evaluation follows the normal
 parse, validation, catalog/plan lowering, SQL emission, and execution path. A
 failed submission reports its diagnostic and leaves the input loop available
 for the next submission. EOF or an explicit quit command exits.
+## Type constraints and SQL enforcement roadmap
+
+A type definition is more than a database constraint: it gives a domain value
+its shape and meaning, and should be usable throughout La's type system. Domain
+constraints (for example, a boxing round score is at most 10) should therefore
+be expressed as ordinary La query logic, not as a second constraint language.
+The intended direction is for a type constraint's predicate to use the same
+expressions and semantics as a `select`/query expression, so functions,
+conditionals, field access, and composition can be reused rather than inventing
+SQL-specific syntax.
+
+This does not require a La runtime. La can compile constraint predicates to SQL
+and rely on database enforcement where the backend supports it (for example,
+`CHECK` constraints in generated DDL). Query compilation against existing tables
+must not imply that constraints have been installed or that historical rows
+were validated. A future design should specify how these predicates attach to
+domain types, how they are checked when creating or loading data, how violations
+are reported, and how unsupported backend capabilities are handled. Keep this
+distinct from the current query-only implementation until those semantics are
+defined.
+
 
 ## **Primary use cases**
 

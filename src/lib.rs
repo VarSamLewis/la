@@ -27,6 +27,8 @@ pub mod ir;
 pub mod lower;
 /// Parser implementation for the v0 La surface syntax.
 pub mod parser;
+/// Interactive command-line REPL.
+pub mod repl;
 /// Backend-independent logical-to-physical schema lowering.
 pub mod physical;
 /// SQL code generation.

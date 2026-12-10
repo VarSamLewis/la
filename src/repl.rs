@@ -4,7 +4,7 @@ use rustyline::error::ReadlineError;
 use rustyline::{DefaultEditor, Result as ReadlineResult};
 
 /// Run the REPL, collecting lines until a semicolon terminates a submission.
-pub fn run() -> ReadlineResult<()> {
+pub fn run(database: &str) -> ReadlineResult<()> {
     let mut editor = DefaultEditor::new()?;
     println!("La REPL — enter :help for help, :quit to exit");
     let mut pending = String::new();
@@ -43,7 +43,14 @@ pub fn run() -> ReadlineResult<()> {
 
                 editor.add_history_entry(&source)?;
                 match crate::check::check_source(&source, |_| {}) {
-                    Ok(_) => println!("valid La (query execution will be enabled in a later REPL stage)"),
+                    Ok(_) => match evaluate(&source, database) {
+                        Ok(results) => {
+                            for result in results {
+                                println!("{result}");
+                            }
+                        }
+                        Err(err) => eprintln!("error: {err}"),
+                    },
                     Err(err) => eprintln!("error: {err}"),
                 }
             }
@@ -61,4 +68,17 @@ pub fn run() -> ReadlineResult<()> {
         }
     }
     Ok(())
+}
+
+fn evaluate(source: &str, database: &str) -> Result<Vec<String>, String> {
+    let checked = crate::check::check_source(source, |_| {})?;
+    let plans = crate::backend::duckdb::optimize_adt_plans(database, &checked.plans)?;
+    crate::backend::duckdb::check_catalog(database, &plans)?;
+    let sql = plans
+        .iter()
+        .map(crate::sql::emit_sql)
+        .collect::<Result<Vec<_>, _>>()?;
+    sql.iter()
+        .map(|query| crate::backend::duckdb::run(database, query))
+        .collect()
 }

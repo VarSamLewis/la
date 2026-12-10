@@ -142,6 +142,7 @@ fn print_usage() {
     println!("  la [--verbose] parse [--show] <file.la>");
     println!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
     println!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
+    println!("  la repl [database.duckdb]");
     println!();
     println!("options:");
     println!("  -h, --help       Print this help message");
@@ -156,6 +157,7 @@ fn print_usage_to_stderr() {
     eprintln!("  la [--verbose] parse [--show] <file.la>");
     eprintln!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
     eprintln!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
+    eprintln!("  la repl [database.duckdb]");
 }
 
 /// Parsed CLI arguments.

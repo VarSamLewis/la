@@ -29,6 +29,28 @@ pub mod duckdb {
 
     const UNAVAILABLE: &str = "DuckDB support is not enabled in this build; rerun with `cargo run --features duckdb-backend -- ...` (or use `duckdb-bundled` for a self-contained source build)";
 
+    pub struct DuckDbBackend;
+
+    impl DuckDbBackend {
+        pub fn open(_path: &str) -> Result<Self, String> {
+            Err(UNAVAILABLE.to_string())
+        }
+
+        pub fn optimize_plans(&self, _plans: &[ir::Relation]) -> Result<Vec<ir::Relation>, String> {
+            Err(UNAVAILABLE.to_string())
+        }
+    }
+
+    impl super::Backend for DuckDbBackend {
+        fn check_catalog(&self, _plans: &[ir::Relation]) -> Result<(), String> {
+            Err(UNAVAILABLE.to_string())
+        }
+
+        fn run(&self, _sql: &str) -> Result<String, String> {
+            Err(UNAVAILABLE.to_string())
+        }
+    }
+
     pub fn check_catalog(_path: &str, _plans: &[ir::Relation]) -> Result<(), String> {
         Err(UNAVAILABLE.to_string())
     }

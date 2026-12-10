@@ -1,11 +1,13 @@
 //! Interactive La REPL input loop.
 
 use rustyline::error::ReadlineError;
-use rustyline::{DefaultEditor, Result as ReadlineResult};
+use rustyline::DefaultEditor;
+use crate::backend::Backend;
 
 /// Run the REPL, collecting lines until a semicolon terminates a submission.
-pub fn run(database: &str) -> ReadlineResult<()> {
-    let mut editor = DefaultEditor::new()?;
+pub fn run(database: &str) -> Result<(), String> {
+    let mut editor = DefaultEditor::new().map_err(|err| err.to_string())?;
+    let backend = crate::backend::duckdb::DuckDbBackend::open(database)?;
     println!("La REPL — enter :help for help, :quit to exit");
     let mut pending = String::new();
 
@@ -41,9 +43,11 @@ pub fn run(database: &str) -> ReadlineResult<()> {
                     continue;
                 }
 
-                editor.add_history_entry(&source)?;
+                editor
+                    .add_history_entry(&source)
+                    .map_err(|err| err.to_string())?;
                 match crate::check::check_source(&source, |_| {}) {
-                    Ok(_) => match evaluate(&source, database) {
+                    Ok(_) => match evaluate(&source, &backend) {
                         Ok(results) => {
                             for result in results {
                                 println!("{result}");
@@ -64,21 +68,24 @@ pub fn run(database: &str) -> ReadlineResult<()> {
                 }
                 break;
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(err.to_string()),
         }
     }
     Ok(())
 }
 
-fn evaluate(source: &str, database: &str) -> Result<Vec<String>, String> {
+fn evaluate(
+    source: &str,
+    backend: &crate::backend::duckdb::DuckDbBackend,
+) -> Result<Vec<String>, String> {
     let checked = crate::check::check_source(source, |_| {})?;
-    let plans = crate::backend::duckdb::optimize_adt_plans(database, &checked.plans)?;
-    crate::backend::duckdb::check_catalog(database, &plans)?;
+    let plans = backend.optimize_plans(&checked.plans)?;
+    backend.check_catalog(&plans)?;
     let sql = plans
         .iter()
         .map(crate::sql::emit_sql)
         .collect::<Result<Vec<_>, _>>()?;
     sql.iter()
-        .map(|query| crate::backend::duckdb::run(database, query))
+        .map(|query| backend.run(query))
         .collect()
 }

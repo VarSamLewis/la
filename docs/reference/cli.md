@@ -12,7 +12,7 @@ execute the resulting query. The current backend is DuckDB.
 | `la run <file.la> [db]` | Validate, compile, and execute | Optional; defaults to `:memory:` |
 
 Run `la --help` or `la <command> --help` for options supported by the installed
-binary.
+binary. A bare `la file.la` is shorthand for `la parse file.la`.
 
 ## `la parse`
 

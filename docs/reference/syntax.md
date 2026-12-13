@@ -19,6 +19,7 @@ relation_expression
 ```
 
 Declarations are separated by whitespace/newlines; semicolons are not needed.
+
 Supported comments are `-- line comment`, `// line comment`, and non-nested
 `/* block comment */` where accepted by the parser/formatter. Source formatting
 is checked by CLI validation.

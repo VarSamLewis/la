@@ -46,7 +46,8 @@ fn main() {
             eprintln!("usage: la repl [database.duckdb]");
             process::exit(2);
         }
-        if let Err(err) = la::repl::run() {
+        let database = rest.first().map(String::as_str).unwrap_or(":memory:");
+        if let Err(err) = la::repl::run(database, false) {
             eprintln!("REPL error: {err}");
             process::exit(1);
         }

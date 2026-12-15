@@ -76,24 +76,6 @@ Database engines provide execution, optimisation, storage, parallelism and IO. L
 
 Backend-specific capabilities would be tracked by the compiler, allowing portable functions to work across databases while still exposing specialised functionality.
 
-## REPL roadmap
-
-The initial interactive REPL uses `rustyline` for line editing, arrow-key
-navigation, and history. Input accumulates across Enter presses, so La
-expressions and pipelines can span multiple lines. Lines without a terminating
-`;` request continuation; the accumulated submission is evaluated when a line
-ends in `;`. EOF with a nonempty unterminated buffer reports an incomplete
-submission. The semicolon is REPL framing syntax and is removed before passing
-source to the existing parser.
-
-Each completed submission is a standalone La source unit: type and function
-declarations and `let` bindings are scoped to that submission. The REPL keeps a
-single DuckDB connection for the session, defaulting to `:memory:`; a database
-path may be selected when starting it. Database objects/state persist between
-submissions, but La declarations do not. Query evaluation follows the normal
-parse, validation, catalog/plan lowering, SQL emission, and execution path. A
-failed submission reports its diagnostic and leaves the input loop available
-for the next submission. EOF or an explicit quit command exits.
 ## Type constraints and SQL enforcement roadmap
 
 A type definition is more than a database constraint: it gives a domain value
@@ -115,6 +97,25 @@ are reported, and how unsupported backend capabilities are handled. Keep this
 distinct from the current query-only implementation until those semantics are
 defined.
 
+## REPL
+
+`la repl` uses `rustyline` for line editing, arrow-key navigation, and in-memory
+submission history. Enter without a terminating `;` accumulates input at a
+continuation prompt. A final semicolon outside strings/comments submits the
+buffer and is removed before parsing; trailing whitespace/comments are allowed.
+Ctrl-C clears pending input and Ctrl-D exits, discarding incomplete input.
+
+The session keeps one DuckDB connection and successful `type`, `fn`, and `let`
+declarations. Submissions are parsed, checked, physically optimized, catalog
+checked, compiled, and executed through the existing compiler/backend. Binding
+plans are checked but stay deferred; only bare query expressions in the current
+submission execute. Errors preserve previously accepted declarations, and
+duplicate declarations are rejected rather than shadowed. Declaration state is
+committed only after the complete submission succeeds; this is not a database
+transaction and does not roll back database effects from an earlier query.
+
+Completion, persistent on-disk history, inspection commands, and standalone
+scalar evaluation remain future work. See the [CLI reference](../reference/cli.md#la-repl).
 
 ## **Primary use cases**
 

@@ -10,6 +10,7 @@ execute the resulting query. The current backend is DuckDB.
 | `la parse <file.la>` | Parse and validate source without a database | No |
 | `la compile <file.la> <db>` | Validate against catalog and emit SQL | Yes |
 | `la run <file.la> [db]` | Validate, compile, and execute | Optional; defaults to `:memory:` |
+| `la repl [--db <db>]` | Start a stateful interactive query session | Optional; defaults to `:memory:` |
 
 Run `la --help` or `la <command> --help` for options supported by the installed
 binary. A bare `la file.la` is shorthand for `la parse file.la`.
@@ -55,6 +56,66 @@ ADTs; without it, compatible native structures may be selected automatically,
 otherwise flattened storage is used. `--verbose` enables diagnostic logging on
 stderr, including compiler representations and SQL.
 
+## `la repl`
+
+```sh
+la repl [--db <database>] [--native-adts] [--verbose]
+```
+
+Starts an interactive query session with editable input, arrow-key navigation,
+and history for complete submissions (kept only until exit). The `la> ` prompt
+starts a submission; pressing Enter without a final `;` continues at `... `.
+A final semicolon outside strings/comments submits the accumulated input.
+Trailing comments are allowed. The semicolon is REPL framing, not La syntax;
+use one terminator for the entire submission, not between its declarations.
+
+**Do not type or paste the `la>` or `...` prompts.** They are displayed by the
+REPL, not part of La source. The examples below contain only text to enter.
+Start top-level declarations without leading spaces; indent continuation lines
+in multiples of four spaces.
+
+For a database containing `CUSTOMER`, start a fresh session and enter:
+
+```la
+type Customer = { CUSTOMER_ID: Int, NAME: String };
+```
+
+Then enter this query, pressing Enter after each line (or paste the whole block):
+
+```la
+table<Customer>("CUSTOMER")
+    |> limit(5);
+```
+
+The first line continues at the `... ` prompt; the final `;` submits the query.
+You can run the query again without repeating the type declaration. If
+`Customer` is already defined in your session, skip the declaration above.
+
+Successful `type`, `fn`, and `let` declarations remain available until exit.
+Bindings are deferred queries, not materialized results. Duplicate declarations
+are rejected, including reuse of a function name as a binding. Bare query
+expressions execute only for the current submission; old queries are not
+replayed. Standalone scalar evaluation is not supported.
+
+The same DuckDB connection is used for every submission. Without `--db` it is
+an empty in-memory database; type declarations do not create tables. Bindings
+undergo type and catalog checks even when no query is executed. `--native-adts`
+and `--verbose` behave as for `run`. SQL artifacts are not written by the REPL.
+
+Errors return to the prompt without committing declarations from the failed
+submission. This does not roll back database effects of earlier queries in a
+multi-query submission. Ctrl-C clears pending input; Ctrl-D exits and discards
+incomplete input. Within La source, the existing formatting and lexical rules
+still apply, including 4-space indentation increments and strings without
+backslash escapes.
+
+If you accidentally paste a prompt or unwanted leading spaces, press Ctrl-C
+to clear any pending input, then enter the source again without the prompts.
+An indentation error means the source contains leading spaces that are not a
+multiple of four. A duplicate-declaration error means that name is already
+defined in the session; reuse it rather than declaring it again, or exit and
+start a fresh session.
+
 ## Validation stages
 
 The tool reports progress through applicable stages:
@@ -67,7 +128,7 @@ The tool reports progress through applicable stages:
 6. SQL emission.
 7. SQL execution (`run` only).
 
-`parse` is backend-independent. `compile` and `run` currently require DuckDB.
+`parse` is backend-independent. `compile`, `run`, and `repl` currently require DuckDB.
 
 ## Examples
 

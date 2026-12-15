@@ -31,6 +31,8 @@ pub mod parser;
 pub mod repl;
 /// Backend-independent logical-to-physical schema lowering.
 pub mod physical;
+/// Stateful interactive query sessions and submission framing.
+pub mod repl;
 /// SQL code generation.
 pub mod sql;
 /// Type and shape validation.

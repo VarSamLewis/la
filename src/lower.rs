@@ -20,6 +20,15 @@ struct VariantInfo {
 /// Top-level expressions produce output queries in source order. Type declarations
 /// and let bindings contribute to the environment but do not produce outputs.
 pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
+    let plans = lower_submission(file)?;
+    if plans.is_empty() {
+        return Err("file does not contain a query expression".to_string());
+    }
+    Ok(plans)
+}
+
+/// Lower interactive source, permitting declaration-only submissions.
+pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     let mut types: HashMap<String, Vec<ir::Field>> = HashMap::new();
     let mut enums: HashMap<String, Vec<String>> = HashMap::new();
     let mut variants: HashMap<String, VariantInfo> = HashMap::new();
@@ -197,10 +206,6 @@ pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
                 plans.push(rel);
             }
         }
-    }
-
-    if plans.is_empty() {
-        return Err("file does not contain a query expression".to_string());
     }
 
     Ok(plans)

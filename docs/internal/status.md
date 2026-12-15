@@ -19,6 +19,8 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
   checks, and query execution.
 - `parse`, `compile`, and `run`. Generated SQL is written to
   `target/<source-name>.sql` by `compile` and `run`.
+- `repl`: multiline semicolon-terminated submissions, editable session history,
+  persistent declarations and DuckDB connection, and recoverable errors.
 
 Nullable scalar support is currently limited and is not full nullability
 propagation or runtime validation of declared non-null fields. La type

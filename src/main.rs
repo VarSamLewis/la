@@ -4,6 +4,7 @@
 //   la parse [--show] <file.la>             Validate a La file; print AST with --show
 //   la compile [--db <db>] <file.la>         Check, catalog-check, and emit SQL
 //   la run <file.la> [db.duckdb]             Compile and execute against DuckDB (default: :memory:)
+//   la repl [--db <db>]                     Start an interactive query session
 
 use std::env;
 use std::fs;
@@ -91,6 +92,17 @@ fn main() {
         parsed.native_adts
     );
 
+    if parsed.command == "repl" {
+        if let Err(err) = la::repl::run(
+            parsed.db.as_deref().unwrap_or(":memory:"),
+            parsed.native_adts,
+        ) {
+            eprintln!("error: {err}");
+            process::exit(1);
+        }
+        return;
+    }
+
     // Read the full source file into a UTF-8 string.
     let source = match fs::read_to_string(&parsed.path) {
         Ok(source) => source,
@@ -141,6 +153,7 @@ fn print_usage() {
     println!("  la [--verbose] parse [--show] <file.la>");
     println!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
     println!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
+    println!("  la [--verbose] repl [--native-adts] [--db <db.duckdb>]");
     println!();
     println!("options:");
     println!("  -h, --help       Print this help message");
@@ -155,6 +168,7 @@ fn print_usage_to_stderr() {
     eprintln!("  la [--verbose] parse [--show] <file.la>");
     eprintln!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
     eprintln!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
+    eprintln!("  la [--verbose] repl [--native-adts] [--db <db.duckdb>]");
 }
 
 /// Parsed CLI arguments.
@@ -192,6 +206,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
 
     let command = args[0].clone();
+    if !matches!(command.as_str(), "parse" | "compile" | "run" | "repl") {
+        return Err(format!("unknown command: {command}"));
+    }
     let mut show_ast = false;
     let mut db = None;
     let mut native_adts = false;
@@ -220,6 +237,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 return Err(format!("unknown flag: {arg}"));
             }
             arg => {
+                if command == "repl" {
+                    return Err(format!("unexpected argument: {arg}; use --db <database>"));
+                }
                 if path.is_none() {
                     path = Some(arg.to_string());
                 } else if (command == "run" || command == "compile") && db.is_none() {
@@ -233,16 +253,20 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         }
     }
 
-    let Some(path) = path else {
-        return Err("missing <file.la> argument".to_string());
+    let path = match path {
+        Some(path) => path,
+        None if command == "repl" => String::new(),
+        None => return Err("missing <file.la> argument".to_string()),
     };
 
     // Validate flag/command combinations.
     if show_ast && command != "parse" {
         return Err("--show is only supported by `la parse`".to_string());
     }
-    if native_adts && command != "compile" && command != "run" {
-        return Err("--native-adts is only supported by `la compile` and `la run`".to_string());
+    if native_adts && command != "compile" && command != "run" && command != "repl" {
+        return Err(
+            "--native-adts is only supported by `la compile`, `la run`, and `la repl`".to_string(),
+        );
     }
     if db.is_some() && command == "parse" {
         return Err(
@@ -635,5 +659,27 @@ mod tests {
         let verbose_after_command =
             parse_args(&["parse".into(), "--verbose".into(), "test.la".into()]).unwrap();
         assert!(verbose_after_command.verbose);
+    }
+
+    #[test]
+    fn repl_does_not_require_a_source_file() {
+        let args = parse_args(&["repl".into()]).unwrap();
+        assert_eq!(args.command, "repl");
+        assert!(args.path.is_empty());
+        assert!(args.db.is_none());
+        let args = parse_args(&[
+            "repl".into(),
+            "--db".into(),
+            "test.duckdb".into(),
+            "--native-adts".into(),
+            "--verbose".into(),
+        ])
+        .unwrap();
+        assert_eq!(args.db.as_deref(), Some("test.duckdb"));
+        assert!(args.native_adts);
+        assert!(args.verbose);
+        assert!(parse_args(&["repl".into(), "--show".into()]).is_err());
+        assert!(parse_args(&["repl".into(), "file.la".into()]).is_err());
+        assert!(parse_args(&["repl".into(), "--db".into()]).is_err());
     }
 }

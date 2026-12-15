@@ -70,6 +70,9 @@ cargo run -- compile --db examples/v0.duckdb examples/v0.la
 
 # Compile and execute a query
 cargo run -- run examples/v0.la examples/v0.duckdb
+
+# Start a stateful interactive query session (submit with a final semicolon)
+cargo run -- repl --db examples/v0.duckdb
 ```
 
 A bare `cargo run -- examples/v0.la` is shorthand for `parse`.

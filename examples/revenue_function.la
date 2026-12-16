@@ -17,7 +17,7 @@ type Sale = {
 
 type CustomerRevenue = {
     CUSTOMER_ID: Int,
-    REVENUE: Decimal
+    REVENUE: Decimal?
 }
 
 table<Sale>("SALES")

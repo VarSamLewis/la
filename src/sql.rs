@@ -472,7 +472,14 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
     match expr {
         ir::Expr::Column { relation, name } => Ok(format!("{relation}.{name}")),
         ir::Expr::Literal(lit) => Ok(match lit {
-            ir::Literal::Int(v) => v.to_string(),
+            ir::Literal::Int(v) => format!("CAST('{v}' AS BIGINT)"),
+            ir::Literal::Decimal(v) => {
+                let (whole, fraction) = v.split_once('.').ok_or("invalid decimal literal")?;
+                let scale = fraction.len();
+                let precision = (whole.trim_start_matches('0').len() + scale).max(1);
+                format!("CAST('{v}' AS DECIMAL({precision},{scale}))")
+            }
+            ir::Literal::Float(v) => format!("CAST('{v}' AS DOUBLE)"),
             ir::Literal::Null => "NULL".to_string(),
             ir::Literal::Bool(v) => {
                 if *v {
@@ -486,6 +493,12 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
         }),
         ir::Expr::Call { function, args } => {
             let args_sql: Vec<String> = args.iter().map(render_expr).collect::<Result<_, _>>()?;
+            if function == "to_float" {
+                if args_sql.len() != 1 {
+                    return Err("to_float expects 1 argument".into());
+                }
+                return Ok(format!("CAST({} AS DOUBLE)", args_sql[0]));
+            }
             Ok(format!(
                 "{}({})",
                 function.to_uppercase(),
@@ -496,6 +509,8 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
             let expr = render_expr(expr)?;
             let op = match op {
                 ir::UnaryOp::Not => "NOT",
+                ir::UnaryOp::Plus => "+",
+                ir::UnaryOp::Minus => "-",
             };
             Ok(format!("({op} {expr})"))
         }
@@ -536,10 +551,13 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
                 let condition = if simple {
                     format!("'{}'", arm.variant.as_deref().unwrap().replace('\'', "''"))
                 } else {
-                    let variant_condition = arm
-                        .variant
-                        .as_ref()
-                        .map(|variant| format!("{subject} = '{}'", variant.replace('\'', "''")));
+                    let variant_condition = if arm.is_null {
+                        Some(format!("{subject} IS NULL"))
+                    } else {
+                        arm.variant
+                            .as_ref()
+                            .map(|variant| format!("{subject} = '{}'", variant.replace('\'', "''")))
+                    };
                     let guard = arm.guard.as_ref().map(render_expr).transpose()?;
                     match (variant_condition, guard) {
                         (Some(variant), Some(guard)) => format!("({variant}) AND ({guard})"),
@@ -617,6 +635,7 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
         ir::Expr::FieldAccess { expr, field, .. } => {
             Ok(format!("({}).{}", render_expr(expr)?, field))
         }
+        ir::Expr::PatternBinding { expr, .. } => render_expr(expr),
     }
 }
 
@@ -685,7 +704,7 @@ sales
         let sql = emit_sql(&plans[0]).expect("sql");
         // Should include key clauses; shaping may merge conservatively.
         assert!(sql.contains("FROM SALES t0"));
-        assert!(sql.contains("WHERE (t0.AMOUNT > 10)"));
+        assert!(sql.contains("WHERE (t0.AMOUNT > CAST('10' AS BIGINT))"));
         assert!(sql.contains("AMOUNT"));
         assert!(sql.contains("ORDER BY"));
         assert!(sql.contains("DESC"));
@@ -737,7 +756,11 @@ customers |> filter(.CUSTOMER_ID >= 1 and .NAME != "Alice")
         let ast = parse_file(input).expect("parse");
         let plans = lower_file(&ast).expect("lower");
         let sql = emit_sql(&plans[0]).expect("sql");
-        assert!(sql.contains("WHERE ((t0.CUSTOMER_ID >= 1) AND (t0.NAME != 'Alice'))"));
+        assert!(
+            sql.contains(
+                "WHERE ((t0.CUSTOMER_ID >= CAST('1' AS BIGINT)) AND (t0.NAME != 'Alice'))"
+            )
+        );
     }
 
     #[test]
@@ -771,7 +794,7 @@ sales
 
         let distinct_sql = emit_sql(&plans[0]).expect("sql");
         assert!(distinct_sql.contains("SELECT DISTINCT"));
-        assert!(distinct_sql.contains("(NOT (t0.AMOUNT > 100))"));
+        assert!(distinct_sql.contains("(NOT (t0.AMOUNT > CAST('100' AS BIGINT)))"));
 
         let agg_sql = emit_sql(&plans[1]).expect("sql");
         assert!(agg_sql.contains("SUM(t0.AMOUNT) AS TOTAL"));

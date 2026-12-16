@@ -51,7 +51,7 @@ fn invalid_arguments_return_usage_error() {
 #[test]
 fn repl_accumulates_input_recovers_from_errors_and_exits_on_eof() {
     let mut child = la()
-        .args(["repl", "--db", ":memory:"])
+        .args(["repl", ":memory:"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

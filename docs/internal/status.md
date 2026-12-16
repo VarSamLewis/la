@@ -14,7 +14,7 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 - Joins, filters, projections, grouping, aggregates, sorting, limits, and
   distinct queries.
 - Literals, column references, arithmetic, comparisons, boolean logic, and
-  `avg`, `count`, `sum`, `min`, and `max`.
+  `avg`, `count`, `sum`, `min`, `max`, `coalesce`, and `to_float`.
 - Name resolution, type/shape validation, SQL generation, DuckDB catalog
   checks, and query execution.
 - `parse`, `compile`, and `run`. Generated SQL is written to
@@ -22,9 +22,11 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 - `repl`: multiline semicolon-terminated submissions, editable session history,
   persistent declarations and DuckDB connection, and recoverable errors.
 
-Nullable scalar support is currently limited and is not full nullability
-propagation or runtime validation of declared non-null fields. La type
-declarations also do not create DDL constraints. See the [type reference](../reference/types.md).
+Scalar nullability propagates through joins, aggregates, expressions, branches,
+and scalar function signatures. Input declarations are trusted; La does not
+validate stored non-null scalar values or create DDL constraints. Nullable ADTs
+support exhaustive null/wildcard matching, nested payloads, and variant-local
+payload type refinement. See the [type reference](../reference/types.md).
 
 ## Language specification roadmap
 
@@ -38,7 +40,7 @@ declarations also do not create DDL constraints. See the [type reference](../ref
 | `do` | Effect sequencing | Planned |
 | `|>` | Function application | **Supported** for relational pipeline steps and named relational functions |
 | `map` | Row-wise projection | **Supported** as `select`/projection IR sugar |
-| Literals | Primitive values | **Supported**: integers, strings, booleans |
+| Literals | Primitive values | **Supported**: integers, exact decimals, Float literals with `f` suffix, strings, booleans, null checks |
 | Records | Structured values | **Partially supported**: schemas and select/aggregate bodies |
 | Lists | Collections | Planned |
 

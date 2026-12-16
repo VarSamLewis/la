@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::ast;
 use crate::ir;
+use crate::typing::infer_expr_type;
 
 #[derive(Clone)]
 struct VariantInfo {
@@ -40,7 +41,10 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     for item in &file.items {
         if let ast::Item::TypeDecl(decl) = item {
             if let ast::TypeDeclBody::Alias(target) = &decl.body {
-                if aliases.insert(decl.name.clone(), target.name.clone()).is_some() {
+                if aliases
+                    .insert(decl.name.clone(), target.name.clone())
+                    .is_some()
+                {
                     return Err(format!("duplicate type `{}`", decl.name));
                 }
             }
@@ -128,12 +132,10 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
         let ty = infer_function_type(function, &functions, &mut Vec::new())?;
         if let Some(expected) = &function.return_type {
             let expected = ir::Type::from_name(&expected.name).unwrap();
-            if ty != expected {
+            if !expected.accepts(&ty) {
                 return Err(format!(
-                    "function `{}` declares return type {}, but its body returns {}",
-                    function.name,
-                    expected.as_str(),
-                    ty.as_str()
+                    "function `{}` declares return type {:?}, but its body returns {:?}",
+                    function.name, expected, ty
                 ));
             }
         }
@@ -168,12 +170,16 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
                         }
                         let mut payload = Vec::new();
                         for field in &variant.fields {
-                            let resolved = resolve_type_name(&field.ty.name, &aliases)?;
-                            let ty = ir::Type::from_name(&resolved)
+                            let nullable = field.ty.name.ends_with('?');
+                            let resolved =
+                                resolve_type_name(field.ty.name.trim_end_matches('?'), &aliases)?;
+                            let nullable = nullable || resolved.ends_with('?');
+                            let resolved = resolved.trim_end_matches('?');
+                            let ty = ir::Type::from_name(resolved)
                                 .or_else(|| {
                                     enums
-                                        .contains_key(&resolved)
-                                        .then(|| ir::Type::Adt(resolved.clone()))
+                                        .contains_key(resolved)
+                                        .then(|| ir::Type::Adt(resolved.to_string()))
                                 })
                                 .ok_or_else(|| {
                                     format!("unknown payload type `{}`", field.ty.name)
@@ -181,7 +187,7 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
                             payload.push(ir::Field {
                                 relation: String::new(),
                                 name: field.name.clone(),
-                                ty,
+                                ty: if nullable { ty.nullable() } else { ty },
                             });
                         }
                         variants.insert(
@@ -213,6 +219,31 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
 
 fn is_table_type(name: &str) -> bool {
     name.starts_with("Table<") && name.ends_with('>')
+}
+
+fn lower_unary_op(op: &ast::UnaryOp) -> ir::UnaryOp {
+    match op {
+        ast::UnaryOp::Not => ir::UnaryOp::Not,
+        ast::UnaryOp::Plus => ir::UnaryOp::Plus,
+        ast::UnaryOp::Minus => ir::UnaryOp::Minus,
+    }
+}
+
+fn lower_binary_op(op: &ast::BinaryOp) -> ir::BinaryOp {
+    match op {
+        ast::BinaryOp::Eq => ir::BinaryOp::Eq,
+        ast::BinaryOp::NotEq => ir::BinaryOp::NotEq,
+        ast::BinaryOp::Lt => ir::BinaryOp::Lt,
+        ast::BinaryOp::Lte => ir::BinaryOp::Lte,
+        ast::BinaryOp::Gt => ir::BinaryOp::Gt,
+        ast::BinaryOp::Gte => ir::BinaryOp::Gte,
+        ast::BinaryOp::And => ir::BinaryOp::And,
+        ast::BinaryOp::Or => ir::BinaryOp::Or,
+        ast::BinaryOp::Add => ir::BinaryOp::Add,
+        ast::BinaryOp::Sub => ir::BinaryOp::Sub,
+        ast::BinaryOp::Mul => ir::BinaryOp::Mul,
+        ast::BinaryOp::Div => ir::BinaryOp::Div,
+    }
 }
 
 fn is_function_type(name: &str) -> bool {
@@ -276,77 +307,41 @@ fn infer_function_expr(
             .cloned()
             .ok_or_else(|| format!("unknown scalar parameter `{name}` in function body")),
         E::Int(_) => Ok(ir::Type::Int),
+        E::Decimal(_) => Ok(ir::Type::Decimal),
+        E::Float(_) => Ok(ir::Type::Float),
         E::String(_) => Ok(ir::Type::String),
         E::Bool(_) => Ok(ir::Type::Bool),
         E::Binary { left, op, right } => {
+            if matches!(op, ast::BinaryOp::Eq | ast::BinaryOp::NotEq)
+                && (matches!(left.as_ref(), E::Null) || matches!(right.as_ref(), E::Null))
+            {
+                let value = if matches!(left.as_ref(), E::Null) {
+                    right
+                } else {
+                    left
+                };
+                infer_function_expr(value, params, functions, stack)?;
+                return Ok(ir::Type::Bool);
+            }
             let l = infer_function_expr(left, params, functions, stack)?;
             let r = infer_function_expr(right, params, functions, stack)?;
-            match op {
-                ast::BinaryOp::And | ast::BinaryOp::Or
-                    if l == ir::Type::Bool && r == ir::Type::Bool =>
-                {
-                    Ok(ir::Type::Bool)
-                }
-                ast::BinaryOp::Eq
-                | ast::BinaryOp::NotEq
-                | ast::BinaryOp::Lt
-                | ast::BinaryOp::Lte
-                | ast::BinaryOp::Gt
-                | ast::BinaryOp::Gte
-                    if l == r
-                        || (matches!(l, ir::Type::Int | ir::Type::Decimal)
-                            && matches!(r, ir::Type::Int | ir::Type::Decimal)) =>
-                {
-                    Ok(ir::Type::Bool)
-                }
-                ast::BinaryOp::Add
-                | ast::BinaryOp::Sub
-                | ast::BinaryOp::Mul
-                | ast::BinaryOp::Div
-                    if matches!(l, ir::Type::Int | ir::Type::Decimal)
-                        && matches!(r, ir::Type::Int | ir::Type::Decimal) =>
-                {
-                    Ok(if l == ir::Type::Decimal || r == ir::Type::Decimal {
-                        ir::Type::Decimal
-                    } else {
-                        ir::Type::Int
-                    })
-                }
-                _ => Err(format!(
-                    "invalid operand types {} and {} in function body",
-                    l.as_str(),
-                    r.as_str()
-                )),
-            }
+            crate::typing::binary(&lower_binary_op(op), l, r)
         }
-        E::Unary {
-            op: ast::UnaryOp::Not,
-            expr,
-        } => {
-            if infer_function_expr(expr, params, functions, stack)? == ir::Type::Bool {
-                Ok(ir::Type::Bool)
-            } else {
-                Err("not expects Bool in function body".to_string())
-            }
-        }
+        E::Unary { op, expr } => crate::typing::unary(
+            &lower_unary_op(op),
+            infer_function_expr(expr, params, functions, stack)?,
+        ),
         E::If {
             condition,
             then_branch,
             else_branch,
         } => {
-            if infer_function_expr(condition, params, functions, stack)? != ir::Type::Bool {
+            if infer_function_expr(condition, params, functions, stack)?.base() != &ir::Type::Bool {
                 return Err("if condition must have type Bool".into());
             }
             let a = infer_function_expr(then_branch, params, functions, stack)?;
             let b = infer_function_expr(else_branch, params, functions, stack)?;
-            if a != b {
-                return Err(format!(
-                    "if branches must return the same type, got {} and {}",
-                    a.as_str(),
-                    b.as_str()
-                ));
-            }
-            Ok(a)
+            crate::typing::common(&a, &b)
         }
         E::Call { name, args } if functions.contains_key(name) => {
             let target = &functions[name];
@@ -365,12 +360,10 @@ fn infer_function_expr(
             for (arg, param) in args.iter().zip(&target.params) {
                 let got = infer_function_expr(arg, params, functions, stack)?;
                 let expected = ir::Type::from_name(&param.ty.name).unwrap();
-                if got != expected {
+                if !expected.accepts(&got) {
                     return Err(format!(
-                        "argument `{}` to `{name}` expects {}, got {}",
-                        param.name,
-                        expected.as_str(),
-                        got.as_str()
+                        "argument `{}` to `{name}` expects {:?}, got {:?}",
+                        param.name, expected, got
                     ));
                 }
             }
@@ -385,6 +378,13 @@ fn infer_function_expr(
             }
             infer_function_type(target, functions, stack)
         }
+        E::Call { name, args } => crate::typing::call(
+            name,
+            &args
+                .iter()
+                .map(|arg| infer_function_expr(arg, params, functions, stack))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
         _ => Err("function body must be a pure scalar expression over its parameters".to_string()),
     }
 }
@@ -448,7 +448,7 @@ fn expand_functions(
                         ));
                     }
                 }
-                let checks = function
+                let mut checks = function
                     .params
                     .iter()
                     .zip(&args)
@@ -463,6 +463,11 @@ fn expand_functions(
                 stack.push(name.clone());
                 let body = go(&function.body, functions, stack, &local)?;
                 stack.pop();
+                if let Some(ret) = &function.return_type
+                    && ir::Type::from_name(&ret.name).is_some()
+                {
+                    checks.push((body.clone(), ret.clone()));
+                }
                 E::FunctionInline {
                     body: Box::new(body),
                     checks,
@@ -552,6 +557,9 @@ fn expand_functions(
                             relational_env.insert(param.name.clone(), value);
                         }
                         stack.push(function.name.clone());
+                        if is_table_type(&function.params[0].ty.name) {
+                            expanded_steps.push(table_contract_step(&function.params[0].ty));
+                        }
                         for body_step in body_steps {
                             let nested_pipeline = E::Pipeline {
                                 head: Box::new(E::Ident(function.params[0].name.clone())),
@@ -562,6 +570,11 @@ fn expand_functions(
                                 unreachable!()
                             };
                             expanded_steps.extend(steps);
+                        }
+                        if let Some(ret) = &function.return_type
+                            && is_table_type(&ret.name)
+                        {
+                            expanded_steps.push(table_contract_step(ret));
                         }
                         stack.pop();
                     } else {
@@ -628,6 +641,8 @@ fn expand_functions(
             E::Ident(_)
             | E::String(_)
             | E::Int(_)
+            | E::Decimal(_)
+            | E::Float(_)
             | E::Bool(_)
             | E::Null
             | E::ColumnRef(_)
@@ -733,6 +748,14 @@ fn eval_const_function(
         let Some(value) = eval_const_expr(arg, &HashMap::new(), functions, fuel)? else {
             return Ok(None);
         };
+        if let Some(expected) = ir::Type::from_name(&param.ty.name) {
+            let actual = infer_function_expr(&value, &HashMap::new(), functions, &mut Vec::new())?;
+            if !expected.accepts(&actual) {
+                return Err(format!(
+                    "function argument expects {expected:?}, got {actual:?}"
+                ));
+            }
+        }
         values.insert(param.name.clone(), value);
     }
     eval_const_expr(&function.body, &values, functions, fuel)
@@ -746,7 +769,7 @@ fn eval_const_expr(
 ) -> Result<Option<ast::Expr>, String> {
     use ast::{BinaryOp as B, Expr as E};
     let value = match expr {
-        E::Int(_) | E::String(_) | E::Bool(_) => expr.clone(),
+        E::Int(_) | E::Decimal(_) | E::Float(_) | E::String(_) | E::Bool(_) => expr.clone(),
         E::Ident(name) => match env.get(name) {
             Some(value) => value.clone(),
             None => return Ok(None),
@@ -774,6 +797,18 @@ fn eval_const_expr(
             };
             E::Bool(!value)
         }
+        E::Unary { op, expr } => {
+            let Some(E::Int(value)) = eval_const_expr(expr, env, functions, fuel)? else {
+                return Ok(None);
+            };
+            match op {
+                ast::UnaryOp::Plus => E::Int(value),
+                ast::UnaryOp::Minus => {
+                    E::Int(value.checked_neg().ok_or("constant integer overflow")?)
+                }
+                _ => return Ok(None),
+            }
+        }
         E::Binary { left, op, right } => {
             let Some(left) = eval_const_expr(left, env, functions, fuel)? else {
                 return Ok(None);
@@ -786,10 +821,8 @@ fn eval_const_expr(
                     B::Add => E::Int(a.checked_add(b).ok_or("constant integer overflow")?),
                     B::Sub => E::Int(a.checked_sub(b).ok_or("constant integer overflow")?),
                     B::Mul => E::Int(a.checked_mul(b).ok_or("constant integer overflow")?),
-                    B::Div if b != 0 => E::Int(a / b),
-                    B::Div => {
-                        return Err("division by zero in recursive constant function".to_string());
-                    }
+                    // Match DuckDB's DOUBLE division, including infinity/NaN.
+                    B::Div => E::Float(((a as f64) / (b as f64)).to_string()),
                     B::Eq => E::Bool(a == b),
                     B::NotEq => E::Bool(a != b),
                     B::Lt => E::Bool(a < b),
@@ -832,15 +865,21 @@ fn eval_const_expr(
 }
 
 fn resolve_type_name(name: &str, aliases: &HashMap<String, String>) -> Result<String, String> {
-    let mut current = name.to_string();
+    let mut nullable = name.ends_with('?');
+    let mut current = name.trim_end_matches('?').to_string();
     let mut seen = std::collections::HashSet::new();
     while let Some(next) = aliases.get(&current) {
         if !seen.insert(current.clone()) {
             return Err(format!("cyclic type alias involving `{name}`"));
         }
-        current = next.clone();
+        nullable |= next.ends_with('?');
+        current = next.trim_end_matches('?').to_string();
     }
-    Ok(current)
+    Ok(if nullable {
+        format!("{current}?")
+    } else {
+        current
+    })
 }
 
 /// Lower a type declaration into an IR schema template.
@@ -864,7 +903,9 @@ fn lower_type_decl(
         let nullable = field.ty.name.ends_with('?');
         let base_name = field.ty.name.trim_end_matches('?');
         let resolved = resolve_type_name(base_name, aliases)?;
-        if let Some(enum_variants) = enums.get(&resolved) {
+        let nullable = nullable || resolved.ends_with('?');
+        let resolved = resolved.trim_end_matches('?');
+        if let Some(enum_variants) = enums.get(resolved) {
             let make_definition = |name: &str, names: &[String]| ir::AdtDefinition {
                 name: name.to_string(),
                 variants: names
@@ -881,15 +922,24 @@ fn lower_type_decl(
                 .iter()
                 .map(|(name, names)| make_definition(name, names))
                 .collect::<Vec<_>>();
-            let definition = make_definition(&resolved, enum_variants);
+            let definition = make_definition(resolved, enum_variants);
             let mapping =
                 crate::physical::flatten_adt_field("", &field.name, &definition, &definitions)?;
-            fields.extend(mapping.columns);
+            fields.extend(mapping.columns.into_iter().map(|mut field| {
+                if nullable {
+                    field.ty = field.ty.nullable();
+                }
+                field
+            }));
             continue;
         }
-        let ty = ir::Type::from_name(&resolved)
+        let ty = ir::Type::from_name(resolved)
             .ok_or_else(|| format!("unknown type `{}` in type `{}`", field.ty.name, decl.name))?;
-        let ty = if nullable { ir::Type::Nullable(Box::new(ty)) } else { ty };
+        let ty = if nullable {
+            ir::Type::Nullable(Box::new(ty))
+        } else {
+            ty
+        };
         fields.push(ir::Field {
             relation: String::new(),
             name: field.name.clone(),
@@ -957,6 +1007,15 @@ fn lower_table(
     })
 }
 
+/// Retain a named relational signature's contract across inlining.
+fn table_contract_step(ty: &ast::TypeRef) -> ast::PipelineStep {
+    // `$` cannot start a source identifier; this check never reaches SQL.
+    ast::PipelineStep {
+        name: "$table_contract".into(),
+        args: vec![ast::Expr::Ident(ty.name.clone())],
+    }
+}
+
 /// Lower a pipeline step by applying it to the current relation.
 fn lower_step(
     input: ir::Relation,
@@ -967,6 +1026,39 @@ fn lower_step(
     alias_counter: &mut usize,
 ) -> Result<ir::Relation, String> {
     match step.name.as_str() {
+        "$table_contract" => {
+            let [ast::Expr::Ident(name)] = step.args.as_slice() else {
+                return Err("invalid internal table contract".into());
+            };
+            let row = name
+                .strip_prefix("Table<")
+                .and_then(|name| name.strip_suffix('>'))
+                .ok_or("invalid internal table contract type")?;
+            let expected = types
+                .get(row)
+                .ok_or_else(|| format!("unknown declared type `{row}`"))?;
+            if expected.len() != input.schema().len() {
+                return Err(format!(
+                    "function expects {name} with {} fields, got {}",
+                    expected.len(),
+                    input.schema().len()
+                ));
+            }
+            for field in expected {
+                let actual = input
+                    .schema()
+                    .iter()
+                    .find(|actual| actual.name == field.name)
+                    .ok_or_else(|| format!("function expects field `{}` in {name}", field.name))?;
+                if !field.ty.accepts(&actual.ty) {
+                    return Err(format!(
+                        "function table field `{}` expects {:?}, got {:?}",
+                        field.name, field.ty, actual.ty
+                    ));
+                }
+            }
+            Ok(input)
+        }
         "left_join" => lower_join(
             input,
             step,
@@ -1140,7 +1232,12 @@ fn lower_join(
 
     let mut schema = Vec::new();
     schema.extend(left.schema().iter().cloned());
-    schema.extend(right.schema().iter().cloned());
+    schema.extend(right.schema().iter().cloned().map(|mut field| {
+        if kind == ir::JoinKind::Left {
+            field.ty = field.ty.nullable();
+        }
+        field
+    }));
 
     Ok(ir::Relation::Join {
         left: Box::new(left),
@@ -1492,11 +1589,9 @@ fn lower_scalar_expr_with_bindings(
                 let expected = ir::Type::from_name(&expected.name).ok_or_else(|| {
                     format!("unsupported function parameter type `{}`", expected.name)
                 })?;
-                if actual != expected {
+                if !expected.accepts(&actual) {
                     return Err(format!(
-                        "function argument expects {}, got {}",
-                        expected.as_str(),
-                        actual.as_str()
+                        "function argument expects {expected:?}, got {actual:?}"
                     ));
                 }
             }
@@ -1504,15 +1599,15 @@ fn lower_scalar_expr_with_bindings(
         }
         ast::Expr::Unary { op, expr } => {
             let expr = lower_scalar_expr_with_bindings(expr, scope, variants, bindings)?;
-            let op = match op {
-                ast::UnaryOp::Not => ir::UnaryOp::Not,
-            };
+            let op = lower_unary_op(op);
             Ok(ir::Expr::Unary {
                 op,
                 expr: Box::new(expr),
             })
         }
         ast::Expr::Int(v) => Ok(ir::Expr::Literal(ir::Literal::Int(*v))),
+        ast::Expr::Decimal(v) => Ok(ir::Expr::Literal(ir::Literal::Decimal(v.clone()))),
+        ast::Expr::Float(v) => Ok(ir::Expr::Literal(ir::Literal::Float(v.clone()))),
         ast::Expr::String(s) => Ok(ir::Expr::Literal(ir::Literal::String(s.clone()))),
         ast::Expr::Bool(v) => Ok(ir::Expr::Literal(ir::Literal::Bool(*v))),
         ast::Expr::Null => Ok(ir::Expr::Literal(ir::Literal::Null)),
@@ -1545,20 +1640,7 @@ fn lower_scalar_expr_with_bindings(
                 };
                 return Ok(is_null(value, negated));
             }
-            let op = match op {
-                ast::BinaryOp::Eq => ir::BinaryOp::Eq,
-                ast::BinaryOp::NotEq => ir::BinaryOp::NotEq,
-                ast::BinaryOp::Lt => ir::BinaryOp::Lt,
-                ast::BinaryOp::Lte => ir::BinaryOp::Lte,
-                ast::BinaryOp::Gt => ir::BinaryOp::Gt,
-                ast::BinaryOp::Gte => ir::BinaryOp::Gte,
-                ast::BinaryOp::And => ir::BinaryOp::And,
-                ast::BinaryOp::Or => ir::BinaryOp::Or,
-                ast::BinaryOp::Add => ir::BinaryOp::Add,
-                ast::BinaryOp::Sub => ir::BinaryOp::Sub,
-                ast::BinaryOp::Mul => ir::BinaryOp::Mul,
-                ast::BinaryOp::Div => ir::BinaryOp::Div,
-            };
+            let op = lower_binary_op(op);
             Ok(ir::Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -1584,7 +1666,7 @@ fn lower_scalar_expr_with_bindings(
                     .ok_or_else(|| format!("variant `{variant}` has no payload field `{name}`"))?;
                 let value = lower_scalar_expr_with_bindings(value, scope, variants, bindings)?;
                 let actual = infer_expr_type(&value, scope)?;
-                if actual != expected.ty {
+                if !expected.ty.accepts(&actual) {
                     return Err(format!(
                         "constructor field `{name}` expects {}, got {}",
                         expected.ty.as_str(),
@@ -1629,7 +1711,7 @@ fn lower_scalar_expr_with_bindings(
             else_branch,
         } => {
             let condition = lower_scalar_expr_with_bindings(condition, scope, variants, bindings)?;
-            if infer_expr_type(&condition, scope)? != ir::Type::Bool {
+            if infer_expr_type(&condition, scope)?.base() != &ir::Type::Bool {
                 return Err("if condition must have type Bool".to_string());
             }
             let then_branch =
@@ -1638,13 +1720,7 @@ fn lower_scalar_expr_with_bindings(
                 lower_scalar_expr_with_bindings(else_branch, scope, variants, bindings)?;
             let then_ty = infer_expr_type(&then_branch, scope)?;
             let else_ty = infer_expr_type(&else_branch, scope)?;
-            if then_ty != else_ty {
-                return Err(format!(
-                    "if branches must return the same type, got {} and {}",
-                    then_ty.as_str(),
-                    else_ty.as_str()
-                ));
-            }
+            crate::typing::common(&then_ty, &else_ty)?;
             Ok(ir::Expr::IfCase {
                 arms: vec![(condition, then_branch)],
                 else_expr: Box::new(else_branch),
@@ -1653,6 +1729,14 @@ fn lower_scalar_expr_with_bindings(
         other => Err(format!(
             "unsupported scalar expression in v0 lowering: {other:?}"
         )),
+    }
+}
+
+/// Recover the physical discriminator underneath arm-local type refinement.
+fn pattern_source(expr: &ir::Expr) -> &ir::Expr {
+    match expr {
+        ir::Expr::PatternBinding { expr, .. } => pattern_source(expr),
+        other => other,
     }
 }
 
@@ -1667,6 +1751,7 @@ struct MatchSubject {
 
 struct MatchPatternInfo {
     variant: Option<String>,
+    is_null: bool,
     fields: Vec<(String, String)>,
     variant_info: Option<VariantInfo>,
 }
@@ -1690,26 +1775,20 @@ fn lower_match_expression(
         let arm_bindings = resolve_match_bindings(&pattern, &subject, bindings, scope)?;
         let (value, guard) = lower_match_arm(arm, &arm_bindings, scope, variants)?;
         let ty = infer_expr_type(&value, scope)?;
-        if let Some(expected) = &result_ty {
-            if expected != &ty {
-                return Err(format!(
-                    "match arms must return the same type, got {} and {}",
-                    expected.as_str(),
-                    ty.as_str()
-                ));
-            }
-        } else {
-            result_ty = Some(ty);
-        }
+        result_ty = Some(match result_ty {
+            Some(expected) => crate::typing::common(&expected, &ty)?,
+            None => ty,
+        });
         lowered_arms.push(ir::CaseArm {
             variant: pattern.variant,
+            is_null: pattern.is_null,
             fields: pattern.fields,
             guard,
             value,
         });
     }
 
-    let invalid = match (&subject.ty, &subject.tag) {
+    let invalid = match (subject.ty.base(), pattern_source(&subject.tag)) {
         (ir::Type::Enum(_), ir::Expr::Column { relation, name }) => {
             let prefix = name.strip_suffix("_TAG").ok_or_else(|| {
                 "matched enum column must use the portable `_TAG` mapping".to_string()
@@ -1720,6 +1799,7 @@ fn lower_match_expression(
                 relation,
                 scope,
                 variants,
+                subject.ty.is_nullable(),
             )?))
         }
         _ => None,
@@ -1743,7 +1823,7 @@ fn lower_match_subject(
         ir::Expr::Construct { variant, .. } => Some(variant.clone()),
         _ => None,
     });
-    let (tag, logical_value, enum_name) = match &ty {
+    let (tag, logical_value, enum_name) = match ty.base() {
         ir::Type::Enum(name) => (value, None, name.clone()),
         ir::Type::Adt(name) => (
             ir::Expr::FieldAccess {
@@ -1783,6 +1863,7 @@ fn validate_match_patterns(
     variants: &HashMap<String, VariantInfo>,
 ) -> Result<Vec<Option<MatchPatternInfo>>, String> {
     let mut covered = std::collections::HashSet::new();
+    let mut null_covered = !subject.ty.is_nullable();
     let mut wildcard_covers_rest = false;
     let mut result = Vec::with_capacity(arms.len());
 
@@ -1791,6 +1872,23 @@ fn validate_match_patterns(
             return Err("unreachable match arm after unguarded wildcard".to_string());
         }
         let pattern = match &arm.pattern {
+            ast::MatchPattern::Null => {
+                if !subject.ty.is_nullable() {
+                    return Err("null pattern requires a nullable ADT subject".into());
+                }
+                if null_covered {
+                    return Err("unreachable duplicate null match arm".into());
+                }
+                if arm.guard.is_none() {
+                    null_covered = true;
+                }
+                MatchPatternInfo {
+                    variant: None,
+                    is_null: true,
+                    fields: Vec::new(),
+                    variant_info: None,
+                }
+            }
             ast::MatchPattern::Variant { name, fields } => {
                 let Some(info) = variants
                     .get(name)
@@ -1836,15 +1934,17 @@ fn validate_match_patterns(
                 }
                 MatchPatternInfo {
                     variant: Some(name.clone()),
+                    is_null: false,
                     fields: fields.clone(),
                     variant_info: Some(info.clone()),
                 }
             }
             ast::MatchPattern::Wildcard => {
-                if subject
-                    .variants
-                    .iter()
-                    .all(|variant| covered.contains(variant))
+                if null_covered
+                    && subject
+                        .variants
+                        .iter()
+                        .all(|variant| covered.contains(variant))
                 {
                     return Err("unreachable wildcard match arm".to_string());
                 }
@@ -1853,6 +1953,7 @@ fn validate_match_patterns(
                 }
                 MatchPatternInfo {
                     variant: None,
+                    is_null: false,
                     fields: Vec::new(),
                     variant_info: None,
                 }
@@ -1862,11 +1963,15 @@ fn validate_match_patterns(
     }
 
     if !wildcard_covers_rest {
-        let missing = subject
+        let mut missing = subject
             .variants
             .difference(&covered)
             .cloned()
             .collect::<Vec<_>>();
+        if !null_covered {
+            missing.push("null".into());
+        }
+        missing.sort();
         if !missing.is_empty() {
             return Err(format!(
                 "non-exhaustive match on `{}`; missing: {}",
@@ -1918,7 +2023,7 @@ fn resolve_match_bindings(
                 ty: payload.ty.clone(),
             }
         } else {
-            let (relation, base_name) = match &subject.tag {
+            let (relation, base_name) = match pattern_source(&subject.tag) {
                 ir::Expr::Column { relation, name } => {
                     (relation.clone(), name.trim_end_matches("_TAG").to_string())
                 }
@@ -1930,7 +2035,7 @@ fn resolve_match_bindings(
                 upper_snake(pattern.variant.as_deref().unwrap()),
                 upper_snake(payload_name)
             );
-            if matches!(payload.ty, ir::Type::Adt(_)) {
+            if matches!(payload.ty.base(), ir::Type::Adt(_)) {
                 physical_name.push_str("_TAG");
             }
             if !scope
@@ -1946,7 +2051,28 @@ fn resolve_match_bindings(
                 name: physical_name,
             }
         };
-        result.insert(binding_name.clone(), value);
+        let ty = if subject.logical_value.is_none() {
+            match payload.ty.base() {
+                ir::Type::Adt(name) => {
+                    let ty = ir::Type::Enum(name.clone());
+                    if payload.ty.is_nullable() {
+                        ty.nullable()
+                    } else {
+                        ty
+                    }
+                }
+                _ => payload.ty.clone(),
+            }
+        } else {
+            payload.ty.clone()
+        };
+        result.insert(
+            binding_name.clone(),
+            ir::Expr::PatternBinding {
+                expr: Box::new(value),
+                ty,
+            },
+        );
     }
     Ok(result)
 }
@@ -1964,7 +2090,7 @@ fn lower_match_arm(
         .as_ref()
         .map(|guard| {
             let guard = lower_scalar_expr_with_bindings(guard, scope, variants, bindings)?;
-            if infer_expr_type(&guard, scope)? != ir::Type::Bool {
+            if infer_expr_type(&guard, scope)?.base() != &ir::Type::Bool {
                 return Err("match guard must have type Bool".to_string());
             }
             Ok(guard)
@@ -1973,12 +2099,42 @@ fn lower_match_arm(
     Ok((value, guard))
 }
 
+/// Enumerate only this ADT's payload columns, not unrelated fields sharing a prefix.
+fn adt_payload_columns(
+    enum_name: &str,
+    prefix: &str,
+    variants: &HashMap<String, VariantInfo>,
+) -> Vec<String> {
+    let mut columns = Vec::new();
+    for (variant, info) in variants
+        .iter()
+        .filter(|(_, info)| info.enum_name == enum_name)
+    {
+        for field in &info.fields {
+            let name = format!(
+                "{}_{}_{}",
+                prefix,
+                upper_snake(variant),
+                upper_snake(&field.name)
+            );
+            if let ir::Type::Adt(nested) = field.ty.base() {
+                columns.push(format!("{name}_TAG").to_ascii_uppercase());
+                columns.extend(adt_payload_columns(nested, &name, variants));
+            } else {
+                columns.push(name.to_ascii_uppercase());
+            }
+        }
+    }
+    columns
+}
+
 fn adt_invariant_violation(
     enum_name: &str,
     prefix: &str,
     relation: &str,
     scope: &[ir::Field],
     variants: &HashMap<String, VariantInfo>,
+    nullable: bool,
 ) -> Result<ir::Expr, String> {
     let tag_name = format!("{prefix}_TAG");
     let tag = scope
@@ -2012,7 +2168,45 @@ fn adt_invariant_violation(
         ir::BinaryOp::Or,
     );
 
-    let mut invalid_cases = vec![unknown_tag];
+    let mut invalid_cases = vec![if nullable {
+        let payload_columns = adt_payload_columns(enum_name, prefix, variants);
+        let payload_present = combine_bool(
+            scope
+                .iter()
+                .filter(|field| {
+                    field.relation == relation
+                        && payload_columns.contains(&field.name.to_ascii_uppercase())
+                })
+                .map(|field| {
+                    is_null(
+                        ir::Expr::Column {
+                            relation: relation.into(),
+                            name: field.name.clone(),
+                        },
+                        true,
+                    )
+                })
+                .collect(),
+            ir::BinaryOp::Or,
+        );
+        combine_bool(
+            vec![
+                ir::Expr::Binary {
+                    op: ir::BinaryOp::And,
+                    left: Box::new(is_null(tag.clone(), true)),
+                    right: Box::new(unknown_tag),
+                },
+                ir::Expr::Binary {
+                    op: ir::BinaryOp::And,
+                    left: Box::new(is_null(tag.clone(), false)),
+                    right: Box::new(payload_present),
+                },
+            ],
+            ir::BinaryOp::Or,
+        )
+    } else {
+        unknown_tag
+    }];
     for (variant_name, info) in &adt_variants {
         let active_tag = tag_equals(&tag, enum_name, variant_name);
         let mut payload_invalid = Vec::new();
@@ -2023,15 +2217,16 @@ fn adt_invariant_violation(
                 upper_snake(variant_name),
                 upper_snake(&payload.name)
             );
-            if let ir::Type::Adt(nested_name) = &payload.ty {
+            if let ir::Type::Adt(nested_name) = payload.ty.base() {
                 payload_invalid.push(adt_invariant_violation(
                     nested_name,
                     &payload_prefix,
                     relation,
                     scope,
                     variants,
+                    payload.ty.is_nullable(),
                 )?);
-            } else {
+            } else if !payload.ty.is_nullable() {
                 let column = scope
                     .iter()
                     .find(|field| {
@@ -2052,7 +2247,11 @@ fn adt_invariant_violation(
             if other_name == variant_name {
                 continue;
             }
-            let other_prefix = format!("{}_{}_", prefix, upper_snake(other_name));
+            let other_prefix = format!(
+                "{}_{}_",
+                prefix.to_ascii_uppercase(),
+                upper_snake(other_name)
+            );
             payload_invalid.extend(
                 scope
                     .iter()
@@ -2117,6 +2316,7 @@ fn combine_bool(mut expressions: Vec<ir::Expr>, op: ir::BinaryOp) -> ir::Expr {
 /// Resolve statically known ADT values through nested constructor field access.
 fn resolved_constructor_value(expr: &ir::Expr) -> Option<&ir::Expr> {
     match expr {
+        ir::Expr::PatternBinding { expr, .. } => resolved_constructor_value(expr),
         ir::Expr::Construct { .. } => Some(expr),
         ir::Expr::FieldAccess {
             expr: parent,
@@ -2210,86 +2410,6 @@ fn infer_expr_name(arg: &ast::Expr, lowered: &ir::Expr) -> String {
             ir::Expr::Column { name, .. } => name.clone(),
             _ => "key".to_string(),
         },
-    }
-}
-
-/// Infer the scalar type of an IR expression from the visible scope.
-fn infer_expr_type(expr: &ir::Expr, scope: &[ir::Field]) -> Result<ir::Type, String> {
-    match expr {
-        ir::Expr::Column { relation, name } => scope
-            .iter()
-            .find(|f| f.relation == *relation && f.name == *name)
-            .map(|f| f.ty.clone())
-            .ok_or_else(|| format!("unknown column `{relation}.{name}`")),
-        ir::Expr::Literal(lit) => Ok(match lit {
-            ir::Literal::Int(_) => ir::Type::Int,
-            ir::Literal::String(_) => ir::Type::String,
-            ir::Literal::Bool(_) => ir::Type::Bool,
-            ir::Literal::Null => return Err("null has no standalone type".to_string()),
-            ir::Literal::Enum { ty, .. } => ir::Type::Enum(ty.clone()),
-        }),
-        ir::Expr::Call { function, args } => {
-            // v0 type rules for built-in aggregates/functions.
-            match function.as_str() {
-                "avg" => {
-                    if args.len() != 1 {
-                        return Err("avg expects 1 argument".to_string());
-                    }
-                    Ok(ir::Type::Decimal)
-                }
-                "count" => Ok(ir::Type::Int),
-                "sum" | "min" | "max" => {
-                    if args.len() != 1 {
-                        return Err(format!("{function} expects 1 argument"));
-                    }
-                    // Preserve numeric type when possible; default to Decimal.
-                    let ty = infer_expr_type(&args[0], scope)?;
-                    Ok(match ty {
-                        ir::Type::Int => ir::Type::Int,
-                        _ => ir::Type::Decimal,
-                    })
-                }
-                _ => Err(format!("unknown function `{function}` in type inference")),
-            }
-        }
-        ir::Expr::Unary { op, .. } => Ok(match op {
-            ir::UnaryOp::Not => ir::Type::Bool,
-        }),
-        ir::Expr::Binary { op, .. } => Ok(match op {
-            ir::BinaryOp::Eq
-            | ir::BinaryOp::NotEq
-            | ir::BinaryOp::Lt
-            | ir::BinaryOp::Lte
-            | ir::BinaryOp::Gt
-            | ir::BinaryOp::Gte
-            | ir::BinaryOp::And
-            | ir::BinaryOp::Or => ir::Type::Bool,
-            ir::BinaryOp::Add | ir::BinaryOp::Sub | ir::BinaryOp::Mul | ir::BinaryOp::Div => {
-                ir::Type::Decimal
-            }
-        }),
-        ir::Expr::Case { arms, .. } => arms
-            .first()
-            .map(|arm| infer_expr_type(&arm.value, scope))
-            .unwrap_or_else(|| Err("match requires at least one arm".to_string())),
-        ir::Expr::IfCase { arms, else_expr } => {
-            let then_ty = arms
-                .first()
-                .map(|(_, value)| infer_expr_type(value, scope))
-                .unwrap_or_else(|| Err("if requires a then branch".to_string()))?;
-            let else_ty = infer_expr_type(else_expr, scope)?;
-            if then_ty != else_ty {
-                return Err(format!(
-                    "if branches must return the same type, got {} and {}",
-                    then_ty.as_str(),
-                    else_ty.as_str()
-                ));
-            }
-            Ok(then_ty)
-        }
-        ir::Expr::Construct { ty, .. } => Ok(ir::Type::Adt(ty.clone())),
-        ir::Expr::IsNull { .. } => Ok(ir::Type::Bool),
-        ir::Expr::FieldAccess { ty, .. } => Ok(ty.clone()),
     }
 }
 
@@ -2401,11 +2521,11 @@ table<Sale>("SALES") |> select { CATEGORY = classify(.AMOUNT) }
         let plans = lower_file(&file).expect("lower function example");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
         assert!(
-            sql.contains("CASE WHEN (t0.AMOUNT >= 1000) THEN 'high'"),
+            sql.contains("CASE WHEN (t0.AMOUNT >= CAST('1000' AS BIGINT)) THEN 'high'"),
             "{sql}"
         );
         assert!(
-            sql.contains("WHEN (t0.AMOUNT >= 100) THEN 'medium'"),
+            sql.contains("WHEN (t0.AMOUNT >= CAST('100' AS BIGINT)) THEN 'medium'"),
             "{sql}"
         );
         assert!(sql.contains("ELSE 'low' END"), "{sql}");
@@ -2483,7 +2603,10 @@ table<Sale>("SALES")
         let plans = lower_file(&file).expect("lower relational example");
         assert!(matches!(plans[0], ir::Relation::Project { .. }));
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
-        assert!(sql.contains("WHERE (t0.AMOUNT > 0)"), "{sql}");
+        assert!(
+            sql.contains("WHERE (t0.AMOUNT > CAST('0' AS BIGINT))"),
+            "{sql}"
+        );
         assert!(sql.contains("t0.SALE_ID AS ID"), "{sql}");
     }
 
@@ -2498,7 +2621,10 @@ table<Row>("ROWS") |> map(r -> { VALUE = apply(increment, r.VALUE) })
         let file = parse_file(source).expect("parse higher-order example");
         let plans = lower_file(&file).expect("lower higher-order example");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
-        assert!(sql.contains("(t0.VALUE + 1) AS VALUE"), "{sql}");
+        assert!(
+            sql.contains("(t0.VALUE + CAST('1' AS BIGINT)) AS VALUE"),
+            "{sql}"
+        );
     }
 
     #[test]
@@ -2518,7 +2644,7 @@ table<Row>("ROWS") |> map(r -> {
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
         assert!(sql.contains("t0.VALUE + t0.OFFSET"), "{sql}");
         assert!(
-            sql.contains("CASE WHEN t0.USE_INCREMENT THEN (t0.VALUE + 1) ELSE (t0.VALUE * 2) END"),
+            sql.contains("CASE WHEN t0.USE_INCREMENT THEN (t0.VALUE + CAST('1' AS BIGINT)) ELSE (t0.VALUE * CAST('2' AS BIGINT)) END"),
             "{sql}"
         );
     }
@@ -2534,7 +2660,10 @@ table<Sale>("SALES") |> map_amount(x -> x + 1)
         let file = parse_file(source).expect("parse relational closure");
         let plans = lower_file(&file).expect("lower relational closure");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
-        assert!(sql.contains("(t0.AMOUNT + 1) AS AMOUNT"), "{sql}");
+        assert!(
+            sql.contains("(t0.AMOUNT + CAST('1' AS BIGINT)) AS AMOUNT"),
+            "{sql}"
+        );
     }
 
     #[test]
@@ -2732,8 +2861,8 @@ rows |> select {
 "#;
         let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
         let sql = crate::sql::emit_sql(&plans[0]).expect("SQL emission");
-        assert!(sql.contains("RESULT_SUCCESS_AMOUNT + 1"));
-        assert!(sql.contains("RESULT_FAILURE_CODE + 0"));
+        assert!(sql.contains("RESULT_SUCCESS_AMOUNT + CAST('1' AS BIGINT)"));
+        assert!(sql.contains("RESULT_FAILURE_CODE + CAST('0' AS BIGINT)"));
     }
 
     #[test]
@@ -2752,10 +2881,10 @@ rows |> select {
         let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
         let sql = crate::sql::emit_sql(&plans[0]).expect("SQL emission");
         assert!(
-            sql.contains("WHEN (t0.RESULT_TAG = 'Success') AND ((t0.RESULT_SUCCESS_AMOUNT > 0))"),
+            sql.contains("WHEN (t0.RESULT_TAG = 'Success') AND ((t0.RESULT_SUCCESS_AMOUNT > CAST('0' AS BIGINT)))"),
             "{sql}"
         );
-        assert!(sql.contains("WHEN TRUE THEN 0"));
+        assert!(sql.contains("WHEN TRUE THEN CAST('0' AS BIGINT)"));
     }
 
     #[test]

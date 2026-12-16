@@ -9,7 +9,7 @@ emitted. They do not create database tables or install database constraints.
 | Type | Meaning | DuckDB catalog family |
 | --- | --- | --- |
 | `Int` | Integer | Integer types |
-| `Decimal` | Exact/SQL numeric value | `DECIMAL`, `NUMERIC`, and compatible numeric families |
+| `Decimal` | Exact fixed-point decimal value | `DECIMAL`, `NUMERIC` only |
 | `Float` | Approximate floating-point value | `FLOAT`, `REAL`, or `DOUBLE` |
 | `Bool` | Boolean | Boolean |
 | `String` | Text | Character/text/string |
@@ -41,13 +41,21 @@ physical table.
 Scalar fields are non-nullable by default. Append `?` to declare a nullable
 field: `Int?`, `Decimal?`, `Float?`, `Bool?`, or `String?`.
 
-The current nullable support is intended for schema fields and null checks. It
-is not a complete option type system: nullability is not generally propagated
-through arbitrary expressions, function signatures, or every operator. SQL
-itself may produce NULL according to its normal semantics (for example from an
-outer join or aggregate), independently of La's declared input schema.
+Nullability propagates through scalar expressions, projections, branches, and
+scalar function signatures. Left joins make all right-side output fields nullable;
+inner joins preserve input nullability. `count` is non-null, while `sum`, `avg`,
+`min`, and `max` are conservatively nullable, even for non-null inputs.
 
-Use `null` only in equality/inequality checks:
+`T` is accepted where `T?` is required, but not the reverse. A branch returning
+`T` and another returning `T?` unify to `T?`. Filters do not narrow subsequent
+field types. Named `Table<Row>` function parameters and returns check the named
+record's field names and types (including nullability); they require the same
+set of fields, ignoring relation aliases and field order. Untyped relational
+parameters continue to infer structural requirements per call site.
+Non-null input declarations remain assumptions about stored data:
+catalog checks do not verify `NOT NULL` constraints or scan for missing values.
+
+Use `null` in equality/inequality checks or as an ADT match pattern:
 
 ```la
 table<Game>("game_meta")
@@ -57,6 +65,59 @@ table<Game>("game_meta")
 `x == null` emits `x IS NULL`; `x != null` emits `x IS NOT NULL`. A null literal
 has no standalone inferred scalar type and is not a general value that can be
 selected, passed to functions, or used in arithmetic.
+
+Null checks work with either operand order and return non-null `Bool`.
+Ordinary comparisons such as `x == y` return `Bool?` if either operand is
+nullable: comparing two NULL values yields NULL, not true. Boolean operations
+use SQL three-valued logic. Filters, join predicates, `if` conditions, and match
+guards accept `Bool?`; only true selects a row/branch. False and NULL do not.
+
+Use `coalesce(a, b, ...)` (at least two compatible arguments) to select the first
+non-null value. Its result is non-null if any argument is statically non-null:
+
+```la
+fn amount_or_zero(amount: Decimal?) -> Decimal = coalesce(amount, 0.0)
+```
+
+`coalesce(Int?, Int)` returns `Int`; `coalesce(Int?, Int?)` returns `Int?`.
+Numeric arguments follow the promotion rules below. General-purpose `Option<T>`
+values are not supported.
+
+## Numeric behavior
+
+- Integer literals are signed 64-bit values, emitted as DuckDB `BIGINT`.
+  Unary minus supports `-9223372036854775808`; out-of-range literals fail parsing.
+  Stored `Int` columns retain their physical integer width. Integer arithmetic
+  and `sum` use DuckDB's promotion/widening rules; `Int` denotes the integer
+  family, not a fixed physical width for every expression.
+- `1.25` is an exact Decimal literal; `1.25f` and `1f` are approximate Float
+  literals emitted as `DOUBLE`. Decimal digits never pass through binary
+  floating point. Exponent notation and leading-dot literals are not supported.
+- Decimal literals use the precision needed for their digits and their written
+  fractional scale, up to 38 digits. `0.10`, for example, is `DECIMAL(2,2)`.
+  Catalog Decimal columns retain their declared precision/scale. Arithmetic and
+  aggregate precision/scale follow DuckDB rules (maximum precision 38); La does
+  not yet expose `Decimal(p, s)` annotations or a rounding-mode option.
+- `+`, `-`, and `*` promote `Int` with `Decimal` to `Decimal`, and `Int` with
+  `Float` to `Float`. Decimal/Float mixing is rejected, including comparisons
+  and branches. Use `to_float(decimal)` explicitly to choose approximate
+  arithmetic. `to_float` preserves nullability; large integers may lose precision
+  when promoted to Float.
+- `/` always returns Float (nullable if either operand is nullable), including
+  Decimal division. `avg` returns `Float?`. `sum`, `min`, and `max` retain the
+  input numeric family and return a nullable type. Aggregates ignore NULL inputs;
+  all except `count` return NULL on empty/all-null input. `count(expr)` counts
+  non-null values; `count()` counts rows.
+- Integer and Decimal overflow raise errors rather than wrap. Constant integer
+  evaluation is checked at 64 bits; runtime arithmetic uses DuckDB's selected
+  physical result width. Decimal calculations are fixed-point, not arbitrary
+  precision; operations may fail when the required precision/scale exceeds the
+  backend's capacity. Floating arithmetic follows DuckDB's IEEE behavior:
+  nonzero division by zero produces infinity and `0 / 0` produces NaN. These
+  are Float values, not NULL. DuckDB also defines their comparison/ordering.
+
+Declaring a floating-point catalog column as `Decimal` is an error. La does not
+silently cast approximate stored values into an allegedly exact schema.
 
 ## Transparent aliases
 
@@ -116,6 +177,43 @@ Table ADTs are normally represented by flattened physical columns. Compatible
 DuckDB native `STRUCT` columns may be used automatically; `--native-adts`
 requires that representation. See [physical lowering](../internal/lowering.md).
 
+### Matching nullable ADTs
+
+ADT fields and nested ADT payloads may use `?`, including through aliases.
+An ADT on the right of a left join also becomes nullable. A match must cover
+every declared variant **and null**, either with an unguarded `null` arm or an
+unguarded wildcard:
+
+```la
+type Payment = Card { last4: String } | Cash
+type Invoice = { payment: Payment? }
+
+table<Invoice>("INVOICES")
+|> select {
+    label = match .payment {
+        Card { last4 } -> last4,
+        Cash -> "cash",
+        null -> "missing"
+    }
+}
+```
+
+`_` covers remaining variants and null. A guarded `null if condition` arm only
+matches when its guard is true and does not establish exhaustiveness. Duplicate
+unguarded null arms, arms after an unguarded wildcard, and null patterns on
+non-null subjects are rejected.
+
+Inside a variant arm, payload binders have their declared types: a required
+`String` remains non-null even when the containing ADT is nullable, while an
+explicit `String?` or nested `Payment?` remains nullable. Nested nullable ADTs
+can be matched with their own null arms. Outside the match, original field
+nullability is unchanged. Arm result types unify using the usual branch rules.
+
+A missing flattened ADT has a null tag and **all** payload columns null. Native
+storage also accepts a NULL `STRUCT` or an all-null tag/payload layout as missing.
+Unknown tags, missing required active payloads, and populated inactive payloads
+remain errors, even when the match uses `null` or `_`.
+
 ## Type constraints and business rules
 
 The current compiler has **no refinement/domain predicate syntax**. For
@@ -155,8 +253,8 @@ own output schema.
 
 - No general-purpose `Option<T>`, list, tuple, or parameterized user type.
 - No distinct nominal semantics for transparent aliases.
-- No full nullability propagation or static guarantee that physical data is
-  non-null when a field is declared non-nullable.
+- No runtime guarantee that physical data is non-null when a field is declared
+  non-nullable; declarations are trusted input contracts.
 - No user-defined refinement predicates or generated table constraints.
 - Records primarily describe table rows and projection results; arbitrary
   first-class record values are limited.

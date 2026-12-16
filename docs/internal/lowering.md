@@ -106,10 +106,11 @@ tag are populated.
 
 These rules apply to La values independently of their physical representation:
 
-- An ADT discriminator/tag is **non-null**. A value must always select exactly
-  one declared variant.
+- A present ADT discriminator/tag is **non-null** and selects exactly one
+  declared variant. For a nullable ADT, absence is represented by a null tag
+  and all payload columns null (or a NULL native `STRUCT`).
 - A payload field belonging to the selected variant is **non-null** when its
-  La type is non-nullable. Explicit `Option<T>` fields may be null.
+  La type is non-nullable. Explicit `T?` payload fields may be null.
 - Payload fields belonging to inactive variants are **null** in the portable
   flattened representation.
 - Unit variants have only a tag and no payload columns.
@@ -118,10 +119,18 @@ These rules apply to La values independently of their physical representation:
   validate them at a database boundary; SQL `NULL` behavior must not make these
   invalid states appear to be valid variants.
 
-The current language has no `Option<T>` yet. Until it is introduced, all
-declared payload fields are required when their variant is active. Physical SQL
-columns may still need to be nullable to represent the inactive variants; the
-tag/payload invariant is stronger than the column-level SQL nullability.
+The current language has no general `Option<T>`, but supports nullable scalar
+and ADT fields using `?`. Physical SQL columns may also need to be nullable to
+represent inactive variants or an outer join; the tag/payload invariant is
+stronger than column-level SQL nullability.
+
+Nullable matching requires null coverage, via `null` or an unguarded wildcard.
+Null arms lower to searched `CASE ... WHEN tag IS NULL ...`. Arm-local IR
+`PatternBinding` expressions retain declared payload types despite outer-join
+null extension; they emit the underlying expression without a SQL cast. The
+match's invariant check validates required active fields and inactive fields
+before selecting any arm, including null and wildcard arms. Explicitly nullable
+nested ADTs recursively permit the all-null missing representation.
 
 ### Flattened column naming and collisions
 

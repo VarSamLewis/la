@@ -22,6 +22,9 @@ pub enum Type {
 impl Type {
     /// Parse a type name from a La type declaration into an IR type.
     pub fn from_name(name: &str) -> Option<Self> {
+        if let Some(inner) = name.strip_suffix('?') {
+            return Self::from_name(inner).map(Self::nullable);
+        }
         match name {
             "Int" => Some(Self::Int),
             "Decimal" => Some(Self::Decimal),
@@ -30,6 +33,29 @@ impl Type {
             "String" => Some(Self::String),
             _ => None,
         }
+    }
+
+    pub fn base(&self) -> &Self {
+        match self {
+            Self::Nullable(inner) => inner.base(),
+            other => other,
+        }
+    }
+
+    pub fn is_nullable(&self) -> bool {
+        matches!(self, Self::Nullable(_))
+    }
+
+    pub fn nullable(self) -> Self {
+        if self.is_nullable() {
+            self
+        } else {
+            Self::Nullable(Box::new(self))
+        }
+    }
+
+    pub fn accepts(&self, actual: &Self) -> bool {
+        self.base() == actual.base() && (self.is_nullable() || !actual.is_nullable())
     }
 
     /// Render the type as a SQL/DuckDB-friendly name for display/debugging.
@@ -144,11 +170,18 @@ pub enum Expr {
         field: String,
         ty: Type,
     },
+    /// A payload bound under a validated variant arm. Removes only the
+    /// nullability introduced by an enclosing nullable ADT or outer join.
+    PatternBinding {
+        expr: Box<Expr>,
+        ty: Type,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseArm {
     pub variant: Option<String>,
+    pub is_null: bool,
     pub fields: Vec<(String, String)>,
     pub guard: Option<Expr>,
     pub value: Expr,
@@ -158,12 +191,16 @@ pub struct CaseArm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnaryOp {
     Not,
+    Plus,
+    Minus,
 }
 
 /// Literal scalar values in the v0 IR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Literal {
     Int(i64),
+    Decimal(String),
+    Float(String),
     String(String),
     Bool(bool),
     Null,

@@ -30,7 +30,11 @@ PAYMENT_CARD_LAST4   VARCHAR NULL,
 PAYMENT_BANK_TRANSFER_REFERENCE VARCHAR NULL
 ```
 
-The tag is non-null; payload columns for inactive variants are null.
+For a present ADT the tag is non-null; payload columns for inactive variants
+are null. A nullable `Payment?` may be missing, with its tag and every payload
+column null. Native storage may also represent absence as a NULL `STRUCT`.
+Use a `null -> ...` or wildcard match arm to handle absence; see
+[nullable ADT matching](../reference/types.md#matching-nullable-adts).
 
 ## Native STRUCT (`--native-adts`)
 

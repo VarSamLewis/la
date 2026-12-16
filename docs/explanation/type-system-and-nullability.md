@@ -13,16 +13,17 @@ schema types with the physical column types in DuckDB's catalog during
 
 Types are a compile-time contract between your La source and the database
 catalog, not a runtime assertion about the data already sitting in the table.
-A declared non-nullable field does not guarantee that every physical row is
-non-null; SQL `NULL` semantics (for example from an outer join or an aggregate
-over an empty group) still apply independently of La's declared input schema.
+A declared non-nullable input field is a trusted assumption about stored data,
+not a runtime guarantee: catalog checks do not enforce physical `NOT NULL`
+constraints. In contrast, NULLs introduced by query operations such as outer
+joins and aggregates are reflected in La's inferred output types.
 
 ## Scalar types
 
 | Type | Meaning | Notes |
 | --- | --- | --- |
 | `Int` | Integer | DuckDB integer family |
-| `Decimal` | Exact decimal / numeric | `DECIMAL`, `NUMERIC`, and compatible numeric families |
+| `Decimal` | Exact fixed-point decimal | `DECIMAL`, `NUMERIC` only |
 | `Float` | Approximate floating-point | `FLOAT`, `REAL`, or `DOUBLE` |
 | `Bool` | Boolean | Boolean |
 | `String` | Text | Character/text/string |
@@ -34,7 +35,7 @@ over an empty group) still apply independently of La's declared input schema.
 Scalar fields are non-nullable by default. Append `?` to declare a nullable
 field: `Int?`, `Decimal?`, `Float?`, `Bool?`, or `String?`.
 
-Use `null` only in equality or inequality checks:
+Use `null` in equality/inequality checks or as a nullable ADT match pattern:
 
 ```la
 filter(.home_score != null and .away_score == null)
@@ -44,18 +45,22 @@ filter(.home_score != null and .away_score == null)
 null literal has no standalone inferred scalar type and is not a general value
 that can be selected, passed to functions, or used in arithmetic.
 
-### Nullability is not a full option type
+### Propagation and missing-value handling
 
-Current nullable support is intended for schema fields and null checks. It is
-not a complete option type system:
+Nullable types propagate through arithmetic, ordinary comparisons, Boolean
+operations, projections, scalar function signatures, and branch result types.
+Left joins make right-side output fields nullable. Aggregates other than `count`
+are conservatively nullable, including on non-null input. Filters do not narrow
+subsequent field types.
 
-- Nullability is not generally propagated through arbitrary expressions.
-- Function signatures do not carry option types.
-- Not every operator propagates nullability.
-- Physical SQL may still produce `NULL` (outer joins, aggregates over empty
-  groups), independently of La's declared input schema.
+`x == null` is a non-null Boolean test, unlike `x == y`: ordinary comparison
+with a missing operand yields NULL. SQL three-valued logic applies, and only true
+selects a row or conditional branch. Use `coalesce(value, fallback)` to turn a
+nullable value into a non-null one when the fallback is non-null. A nullable
+argument cannot silently flow into a non-null function parameter.
 
-There is no general-purpose `Option<T>` type yet.
+This is scalar SQL nullability, not a general-purpose `Option<T>` type system.
+For the full contract and numeric rules, see [types](../reference/types.md).
 
 ## Record schemas
 
@@ -136,8 +141,9 @@ makes native layout mandatory. See [Use native ADTs](../how-to/use-native-adts.m
 
 These rules apply to La values independently of their physical representation:
 
-- An ADT discriminator/tag is **non-null**. A value must always select exactly
-  one declared variant.
+- A present ADT discriminator/tag is **non-null** and selects exactly one
+  declared variant. A nullable ADT may instead be missing: its tag and all
+  payload columns are null (or its native `STRUCT` is NULL).
 - A payload field belonging to the selected variant is **non-null** when its
   La type is non-nullable.
 - Payload fields belonging to inactive variants are **null** in the portable
@@ -148,6 +154,11 @@ A row with an unknown tag, missing required active payload, or populated
 inactive payload is invalid. La rejects such values at construction or validates
 them at a database boundary; SQL `NULL` behavior must not make invalid states
 appear valid.
+
+Matches on nullable ADTs cover null with `null -> ...` or an unguarded wildcard.
+Variant binders regain the payload's declared type within that arm, so required
+fields remain non-null without erasing explicitly nullable nested values. A null
+or wildcard arm does not suppress validation of malformed present values.
 
 ## Structural typing and inference
 
@@ -171,8 +182,7 @@ produce their own output schema.
 
 - No general-purpose `Option<T>`, list, tuple, or parameterized user type.
 - No distinct nominal semantics for transparent aliases.
-- No full nullability propagation or static guarantee that physical data is
-  non-null when a field is declared non-nullable.
+- No general runtime validation of non-null scalar input declarations.
 - No user-defined refinement predicates or generated table constraints.
 - Records primarily describe table rows and projection results; arbitrary
   first-class record values are limited.

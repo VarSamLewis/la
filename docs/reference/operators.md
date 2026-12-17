@@ -28,7 +28,7 @@ is ambiguous and rejected; qualify it explicitly.
 ## Filter
 
 `filter(predicate)` and `where(predicate)` retain rows for which the predicate
-is true. The predicate must be Boolean.
+is true. The predicate must be `Bool` or `Bool?`; false and NULL are discarded.
 
 ```la
 table<Sale>("SALES")
@@ -73,9 +73,11 @@ table<Customer>("CUSTOMER")
     customer.CUSTOMER_ID == sale.CUSTOMER_ID)
 ```
 
-The lambda names qualify fields from the left and right inputs. Left joins may
-produce SQL NULLs for right-side columns even if the right table schema declares
-them non-nullable.
+The lambda names qualify fields from the left and right inputs. A left join's
+output makes every right-side field nullable, even if its input schema declares
+it non-nullable. Inner joins preserve input nullability. Join predicates accept
+`Bool` or `Bool?`; only true matches. Predicate checking uses the original input
+types, before left-join null extension.
 
 ## Grouping and aggregation
 
@@ -94,8 +96,12 @@ table<Sale>("SALES")
 
 Supported aggregate calls are `count()` / `count(expr)`, `sum(expr)`,
 `avg(expr)`, `min(expr)`, and `max(expr)`, subject to type/arity validation.
-The current numeric aggregate type support is centered on `Int` and `Decimal`;
-consult the compiler for exact validation of less common combinations.
+Numeric aggregates accept `Int`, `Decimal`, and `Float`, including nullable
+arguments. `count` returns non-null `Int`; `sum`, `min`, and `max` retain the
+input numeric family and return a nullable type. `avg` returns `Float?`.
+Aggregates ignore NULL inputs: `count(expr)` counts non-null values, while
+`count()` counts rows. Other aggregates return NULL for empty/all-null input.
+Use `coalesce(sum(.AMOUNT), 0)` to supply a non-null fallback.
 
 ## Ordering and limits
 

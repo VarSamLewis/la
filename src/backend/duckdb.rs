@@ -157,7 +157,7 @@ fn native_adt_groups(schema: &[ir::Field]) -> Vec<NativeAdt> {
     let tags = schema
         .iter()
         .filter_map(|field| {
-            let ir::Type::Enum(adt_name) = &field.ty else {
+            let ir::Type::Enum(adt_name) = field.ty.base() else {
                 return None;
             };
             let prefix = field.name.strip_suffix("_TAG")?;
@@ -260,7 +260,11 @@ fn optimize_relation(
                     schema.push(ir::Field {
                         relation: tag.relation.clone(),
                         name: group.prefix.clone(),
-                        ty: ir::Type::Adt(group.adt_name.clone()),
+                        ty: if tag.ty.is_nullable() {
+                            ir::Type::Adt(group.adt_name.clone()).nullable()
+                        } else {
+                            ir::Type::Adt(group.adt_name.clone())
+                        },
                     });
                 }
             }
@@ -360,6 +364,7 @@ fn rewrite_expr(expr: &mut ir::Expr, rewrites: &[ColumnRewrite]) {
         }
         ir::Expr::IsNull { expr, .. } => rewrite_expr(expr, rewrites),
         ir::Expr::FieldAccess { expr, .. } => rewrite_expr(expr, rewrites),
+        ir::Expr::PatternBinding { expr, .. } => rewrite_expr(expr, rewrites),
         ir::Expr::Literal(_) => {}
     }
 }
@@ -566,10 +571,10 @@ fn types_compatible(la_ty: &ir::Type, duckdb_ty: &str) -> bool {
     let db = duckdb_ty.trim().to_ascii_uppercase();
     match la_ty {
         ir::Type::Int => db.contains("INT"),
-        ir::Type::Decimal => ["DECIMAL", "NUMERIC", "DOUBLE", "REAL", "FLOAT"]
+        ir::Type::Decimal => ["DECIMAL", "NUMERIC"].iter().any(|kind| db.contains(kind)),
+        ir::Type::Float => ["FLOAT", "REAL", "DOUBLE"]
             .iter()
             .any(|kind| db.contains(kind)),
-        ir::Type::Float => ["FLOAT", "REAL", "DOUBLE"].iter().any(|kind| db.contains(kind)),
         ir::Type::Nullable(inner) => types_compatible(inner, duckdb_ty),
         ir::Type::Bool => db.contains("BOOL"),
         ir::Type::String => db.contains("CHAR") || db.contains("TEXT") || db.contains("STRING"),

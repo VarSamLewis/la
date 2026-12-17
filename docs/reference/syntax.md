@@ -57,10 +57,12 @@ with a physical table.
 
 ### Literals
 
-Supported scalar literals include integer (`42`), string (`"text"`), boolean
-(`true`, `false`), and `null` (only supported in null checks). String values are
-escaped when emitted to SQL. `Float` is a type; general floating-point literal
-syntax is not currently part of the documented v0 expression set.
+Supported scalar literals include integer (`42`), exact Decimal (`1.25`),
+approximate Float (`1.25f` or `1f`), string (`"text"`), boolean (`true`, `false`),
+and `null` (in null checks and ADT match patterns). Unary `-` forms negative numbers.
+Exponent notation and leading-dot numeric literals are not supported. String
+values are escaped when emitted to SQL. See [numeric behavior](types.md#numeric-behavior)
+for precision, promotion, division, and overflow.
 
 ### Column access
 
@@ -78,15 +80,23 @@ From lowest to highest precedence:
 
 1. `or`
 2. `and`
-3. `==`, `!=`, `<`, `<=`, `>`, `>=`
-4. `+`, `-`
-5. `*`, `/`
-6. unary `not`
+3. `not`
+4. `==`, `!=`, `<`, `<=`, `>`, `>=`
+5. binary `+`, `-`
+6. `*`, `/`
+7. unary `+`, `-`
+8. calls, field access, parentheses
 
 Operators are left-associative within their precedence level; comparisons accept
 one comparison operator at a time. Arithmetic and boolean expressions are
 lowered to corresponding SQL expressions. Comparisons with `null` using `==` or
 `!=` become `IS NULL` / `IS NOT NULL`.
+
+`not a == b` means `not (a == b)`, not `(not a) == b`. This changes the
+prototype's former high-precedence `not` behavior; use explicit parentheses if
+you intend to negate an operand. The supported unary operators are `not`
+(Boolean), `+`, and `-` (numeric). All preserve operand nullability. Unary
+operators associate to the right; chained comparisons are rejected.
 
 ### Conditional expressions
 
@@ -101,8 +111,9 @@ types.
 
 ### Calls and functions
 
-Built-in scalar/aggregate calls include `avg`, `count`, `sum`, `min`, and
-`max`, with arities documented under [operators](operators.md). User-defined
+Built-in scalar calls include `coalesce(a, b, ...)` and `to_float(value)`;
+aggregate calls include `avg`, `count`, `sum`, `min`, and `max`, with arities
+documented under [operators](operators.md). User-defined
 scalar functions have a single expression body:
 
 ```la
@@ -111,6 +122,9 @@ fn classify(amount: Decimal) -> String =
 ```
 
 Function calls are expanded at compile time, not registered as SQL UDFs.
+Nullable scalar parameters and return types use `?`, just like schema fields.
+Nullable arguments cannot be passed to non-null parameters without handling
+missing values (for example, with `coalesce`).
 Constant recursion may be evaluated at compile time; recursive calls depending
 on row data are rejected. `Function` parameters support statically supplied
 named functions and lambdas; function values cannot be stored as runtime data.
@@ -130,6 +144,12 @@ and wildcard arms. Each ADT variant needs an unguarded arm unless an unguarded
 wildcard covers the remainder. Wildcard must be the last arm. Arm result types
 must agree. DuckDB lowering validates malformed stored ADT layouts when a match
 is evaluated.
+
+Nullable ADT subjects additionally require null coverage: use `null -> value`
+or an unguarded wildcard. `null if condition -> value` is allowed but does not
+count as exhaustive. Variant payload binders retain their declared nullability,
+not the nullability introduced by the enclosing ADT or left join. See
+[nullable ADT matching](types.md#matching-nullable-adts).
 
 ## Query composition
 

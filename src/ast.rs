@@ -124,6 +124,10 @@ pub enum Expr {
 
     /// An integer literal, e.g. `42`.
     Int(i64),
+    /// Exact decimal source text, never parsed through binary floating point.
+    Decimal(String),
+    /// Approximate floating-point source text (without its `f` suffix).
+    Float(String),
 
     /// A boolean literal, e.g. `true` or `false`.
     Bool(bool),
@@ -166,7 +170,10 @@ pub enum Expr {
     },
 
     /// A unary operator expression, e.g. `not .ACTIVE`.
-    Unary { op: UnaryOp, expr: Box<Expr> },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
 
     /// A binary operator expression, e.g. `c.CUSTOMER_ID == s.CUSTOMER_ID`.
     Binary {
@@ -238,6 +245,7 @@ pub struct MatchArm {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchPattern {
+    Null,
     Variant {
         name: String,
         fields: Vec<(String, String)>,
@@ -249,6 +257,8 @@ pub enum MatchPattern {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnaryOp {
     Not,
+    Plus,
+    Minus,
 }
 
 /// Supported binary operators in v0.

@@ -30,19 +30,28 @@ pub fn flatten_adt_field(
                 upper_snake(&variant.name),
                 upper_snake(&field.name)
             );
-            match &field.ty {
+            match field.ty.base() {
                 ir::Type::Adt(nested_name) => {
                     let nested = definitions
                         .iter()
                         .find(|definition| definition.name == *nested_name)
                         .ok_or_else(|| format!("unknown nested ADT `{nested_name}`"))?;
                     let nested_mapping = flatten_adt_field(relation, &name, nested, definitions)?;
-                    columns.extend(nested_mapping.columns);
+                    columns.extend(nested_mapping.columns.into_iter().map(|mut column| {
+                        if field.ty.is_nullable() {
+                            column.ty = column.ty.nullable();
+                        }
+                        column
+                    }));
                 }
                 ty => columns.push(ir::Field {
                     relation: relation.to_string(),
                     name,
-                    ty: ty.clone(),
+                    ty: if field.ty.is_nullable() {
+                        ty.clone().nullable()
+                    } else {
+                        ty.clone()
+                    },
                 }),
             }
         }

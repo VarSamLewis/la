@@ -443,13 +443,13 @@ fn or_expr(input: &mut &str) -> ModalResult<Expr> {
 }
 
 fn and_expr(input: &mut &str) -> ModalResult<Expr> {
-    let mut left = cmp_expr(input)?;
+    let mut left = not_expr(input)?;
     loop {
         let _ = ws.parse_next(input)?;
         if keyword_boundary_peek(input, "and") {
             let _ = keyword_boundary(input, "and")?;
             let _ = ws.parse_next(input)?;
-            let right = cmp_expr(input)?;
+            let right = not_expr(input)?;
             left = Expr::Binary {
                 left: Box::new(left),
                 op: BinaryOp::And,
@@ -526,15 +526,41 @@ fn mul_expr(input: &mut &str) -> ModalResult<Expr> {
     Ok(left)
 }
 
-fn unary_expr(input: &mut &str) -> ModalResult<Expr> {
+fn not_expr(input: &mut &str) -> ModalResult<Expr> {
     let _ = ws.parse_next(input)?;
     if keyword_boundary_peek(input, "not") {
         let _ = keyword_boundary(input, "not")?;
         let _ = ws.parse_next(input)?;
-        let expr = unary_expr(input)?;
+        let expr = not_expr(input)?;
         return Ok(Expr::Unary {
             op: crate::ast::UnaryOp::Not,
             expr: Box::new(expr),
+        });
+    }
+    cmp_expr(input)
+}
+
+fn unary_expr(input: &mut &str) -> ModalResult<Expr> {
+    ws.parse_next(input)?;
+    if input.starts_with('+') || input.starts_with('-') {
+        let negative = input.starts_with('-');
+        *input = &input[1..];
+        ws.parse_next(input)?;
+        // The magnitude of the minimum i64 is not itself a positive i64.
+        if negative && input.starts_with("9223372036854775808") {
+            let rest = &input[19..];
+            if !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+                *input = rest;
+                return Ok(Expr::Int(i64::MIN));
+            }
+        }
+        return Ok(Expr::Unary {
+            op: if negative {
+                crate::ast::UnaryOp::Minus
+            } else {
+                crate::ast::UnaryOp::Plus
+            },
+            expr: Box::new(unary_expr(input)?),
         });
     }
     primary_expr(input)
@@ -571,7 +597,7 @@ fn primary_expr(input: &mut &str) -> ModalResult<Expr> {
             call_expr,
             qualified_or_ident,
             string_lit,
-            int_lit,
+            number_lit,
             paren_expr,
         )),
     ))
@@ -628,6 +654,8 @@ fn match_arm(input: &mut &str) -> ModalResult<MatchArm> {
     let name = ident.parse_next(input)?;
     let pattern = if name == "_" {
         MatchPattern::Wildcard
+    } else if name == "null" {
+        MatchPattern::Null
     } else {
         let _ = ws.parse_next(input)?;
         let fields = if input.starts_with('{') {
@@ -769,14 +797,34 @@ fn string_lit_value(input: &mut &str) -> ModalResult<String> {
         .parse_next(input)
 }
 
-/// Parse an integer literal.
-///
-/// v0 only supports positive base-10 integers.
-fn int_lit(input: &mut &str) -> ModalResult<Expr> {
-    digit1
-        .try_map(|s: &str| s.parse::<i64>())
-        .map(Expr::Int)
-        .parse_next(input)
+/// Decimal literals retain their source digits; `f` selects binary Float.
+fn number_lit(input: &mut &str) -> ModalResult<Expr> {
+    let start = *input;
+    let whole: &str = digit1.parse_next(input)?;
+    let mut scale = 0;
+    let decimal = input.starts_with('.');
+    if decimal {
+        *input = &input[1..];
+        let fraction: &str = digit1.parse_next(input)?;
+        scale = fraction.len();
+    }
+    let text = &start[..start.len() - input.len()];
+    if input.starts_with('f') {
+        *input = &input[1..];
+        return Ok(Expr::Float(text.to_string()));
+    }
+    if decimal {
+        let precision = whole.trim_start_matches('0').len() + scale;
+        if precision.max(1) > 38 || scale > 38 {
+            return Err(winnow::error::ErrMode::Cut(ContextError::new()));
+        }
+        Ok(Expr::Decimal(text.to_string()))
+    } else {
+        whole
+            .parse::<i64>()
+            .map(Expr::Int)
+            .map_err(|_| winnow::error::ErrMode::Cut(ContextError::new()))
+    }
 }
 
 /// Parse an identifier.

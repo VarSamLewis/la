@@ -8,9 +8,9 @@ emitted. They do not create database tables or install database constraints.
 
 | Type | Meaning | DuckDB catalog family |
 | --- | --- | --- |
-| `Int` | Integer | Integer types |
+| `Int` | Signed 64-bit integer | Signed integer types up to 64 bits; unsigned types whose entire range fits |
 | `Decimal` | Exact fixed-point decimal value | `DECIMAL`, `NUMERIC` only |
-| `Float` | Approximate floating-point value | `FLOAT`, `REAL`, or `DOUBLE` |
+| `Float` | Approximate binary64 calculation/value | `FLOAT`/`REAL` inputs widened to `DOUBLE` |
 | `Bool` | Boolean | Boolean |
 | `String` | Text | Character/text/string |
 
@@ -87,37 +87,65 @@ values are not supported.
 
 - Integer literals are signed 64-bit values, emitted as DuckDB `BIGINT`.
   Unary minus supports `-9223372036854775808`; out-of-range literals fail parsing.
-  Stored `Int` columns retain their physical integer width. Integer arithmetic
-  and `sum` use DuckDB's promotion/widening rules; `Int` denotes the integer
-  family, not a fixed physical width for every expression.
+  `Int` always means signed 64-bit, independently of the stored column width.
+  Narrower integer inputs are explicitly widened before arithmetic; each integer
+  intermediate and output is checked at 64 bits. Catalog integer types whose
+  full range does not fit (including DuckDB `UBIGINT`, `HUGEINT`, and `UHUGEINT`)
+  are rejected with `E_INTEGER_RANGE`, even if particular stored values fit.
 - `1.25` is an exact Decimal literal; `1.25f` and `1f` are approximate Float
   literals emitted as `DOUBLE`. Decimal digits never pass through binary
   floating point. Exponent notation and leading-dot literals are not supported.
+  Float inputs stored as binary32 are explicitly widened to binary64 before
+  calculations, comparisons, grouping, and aggregation. This does not recover
+  precision already lost in the stored binary32 value. Int/Float branch and
+  coalesce operands are converted before selection, not after a narrow result
+  has already lost precision. Scalar scan/projection results are also canonical
+  `BIGINT`/`DOUBLE` values.
 - Decimal literals use the precision needed for their digits and their written
-  fractional scale, up to 38 digits. `0.10`, for example, is `DECIMAL(2,2)`.
-  Catalog Decimal columns retain their declared precision/scale. Arithmetic and
-  aggregate precision/scale follow DuckDB rules (maximum precision 38); La does
-  not yet expose `Decimal(p, s)` annotations or a rounding-mode option.
+  fractional scale. `0.10`, for example, requires `Decimal(2,2)`. Target limits
+  are checked before SQL emission, not imposed by the parser. DuckDB supports
+  precision up to 38. Catalog Decimal columns retain their declared p/s, and
+  the compiler tracks conservative exact ranges through arithmetic and branches.
+  An inferred range exceeding target capacity is rejected with a descriptive
+  backend-contract diagnostic. This is not proof that every value overflows.
+  Unknown bounds remain subject to exact-or-error backend behavior. La does not
+  yet expose `Decimal(p, s)` annotations or a rounding-mode option.
 - `+`, `-`, and `*` promote `Int` with `Decimal` to `Decimal`, and `Int` with
   `Float` to `Float`. Decimal/Float mixing is rejected, including comparisons
   and branches. Use `to_float(decimal)` explicitly to choose approximate
   arithmetic. `to_float` preserves nullability; large integers may lose precision
   when promoted to Float.
 - `/` always returns Float (nullable if either operand is nullable), including
-  Decimal division. `avg` returns `Float?`. `sum`, `min`, and `max` retain the
-  input numeric family and return a nullable type. Aggregates ignore NULL inputs;
+  Decimal division. `avg` converts its argument to binary64 **before** aggregation
+  and returns `Float?`; it never computes an integer average and casts afterward.
+  `sum`, `min`, and `max` retain the input logical numeric type and are nullable.
+  `sum(Int)` uses checked signed-128 accumulation, then checks that the result
+  fits signed 64-bit before returning `Int?`. A 64-bit accumulator must not fail
+  prematurely on values that later cancel. Signed-128 accumulator overflow also
+  raises an error; accumulation is not arbitrary precision. The internal wide
+  accumulator is never exposed to subsequent pipeline steps. `sum(Float)` uses
+  binary64 inputs/results; `min(Int)` and `max(Int)` return signed-64 results.
+  Aggregates ignore NULL inputs;
   all except `count` return NULL on empty/all-null input. `count(expr)` counts
   non-null values; `count()` counts rows.
 - Integer and Decimal overflow raise errors rather than wrap. Constant integer
-  evaluation is checked at 64 bits; runtime arithmetic uses DuckDB's selected
-  physical result width. Decimal calculations are fixed-point, not arbitrary
+  evaluation and scalar runtime arithmetic are checked at 64 bits. Numeric
+  lowering emits ordinary checked SQL operations/casts, not table-value scans
+  or runtime input-validation queries. Decimal calculations are fixed-point, not arbitrary
   precision; operations may fail when the required precision/scale exceeds the
-  backend's capacity. Floating arithmetic follows DuckDB's IEEE behavior:
+  backend's capacity. The selected Float division contract preserves IEEE results:
   nonzero division by zero produces infinity and `0 / 0` produces NaN. These
-  are Float values, not NULL. DuckDB also defines their comparison/ordering.
+  are Float values, not NULL. NaN compares equal to NaN and greater than other
+  Float values. A backend with different native behavior needs explicit
+  contract-preserving lowering; it cannot silently substitute errors or NULLs.
 
 Declaring a floating-point catalog column as `Decimal` is an error. La does not
 silently cast approximate stored values into an allegedly exact schema.
+
+Capability profiles and diagnostic codes are described in
+[backend semantic contracts](../internal/backend-contracts.md). Only DuckDB
+currently has a connector and SQL emitter; reference profiles for other engines
+do not imply executable backend support.
 
 ## Transparent aliases
 

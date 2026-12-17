@@ -99,6 +99,10 @@ Supported aggregate calls are `count()` / `count(expr)`, `sum(expr)`,
 Numeric aggregates accept `Int`, `Decimal`, and `Float`, including nullable
 arguments. `count` returns non-null `Int`; `sum`, `min`, and `max` retain the
 input numeric family and return a nullable type. `avg` returns `Float?`.
+Integer `sum` has a signed-128 checked accumulator and a checked signed-64
+`Int?` result. Narrow integer and Float32 inputs are widened before aggregation;
+`avg` converts its input to binary64 before calculating the average. Floating
+aggregates are not promised to be bit-identical across engines/execution orders.
 Aggregates ignore NULL inputs: `count(expr)` counts non-null values, while
 `count()` counts rows. Other aggregates return NULL for empty/all-null input.
 Use `coalesce(sum(.AMOUNT), 0)` to supply a non-null fallback.

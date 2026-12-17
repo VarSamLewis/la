@@ -6,6 +6,17 @@ implemented in `src/ir.rs`. The surface syntax is defined in
 
 The IR is **planning-oriented**: it represents resolved, typed relational operations. SQL query shaping/rendering is a separate phase (`src/sql.rs`) that converts IR into a SQL query model and then renders SQL.
 
+Numeric lowering (`src/numeric.rs`) inserts null-preserving `NumericCast`
+expressions targeting `Int64` or `Float64`, without changing logical schemas.
+`CheckedIntSum` encodes signed-128 accumulation with a checked signed-64 nullable
+result. This makes widths and aggregate policy explicit before dialect rendering;
+backends cannot silently inherit source-column arithmetic widths. See
+[backend contracts](backend-contracts.md) for capability checks and diagnostics.
+`TypeAnnotation` preserves resolved non-numeric column types through physical
+path rewriting; unlike `PatternBinding`, it cannot refine nullability. It emits
+only its underlying expression and prevents repeated lowering from guessing the
+type of a native STRUCT field from an already-rewritten scan schema.
+
 ## 1. Type system
 
 ```rust

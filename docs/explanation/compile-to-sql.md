@@ -24,5 +24,13 @@ registering database UDFs. Function values therefore specialize at call sites;
 they are not SQL values that can be stored in a result column. Likewise,
 row-dependent recursion cannot be inlined into a finite scalar SQL expression.
 
+After catalog checking and before SQL emission, a backend-contract pass checks
+whether the target can preserve La's numeric semantics. It uses column type
+metadata (including decimal precision/scale), not stored values. If a declared
+range requires more precision than the target supports, compilation fails with
+the expression, named query output, required range, target limit, and a remedy.
+The compiler never silently changes exact Decimal arithmetic into Float.
+See [backend semantic contracts](../internal/backend-contracts.md).
+
 See [the IR notes](../internal/ir.md) for the plan representation and
 [lowering notes](../internal/lowering.md) for implementation details.

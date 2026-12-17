@@ -116,6 +116,36 @@ pub fn call(function: &str, args: &[Type]) -> Result<Type, String> {
 
 pub fn infer_expr_type(expr: &Expr, scope: &[Field]) -> Result<Type, String> {
     match expr {
+        Expr::TypeAnnotation { expr, ty } => {
+            if infer_expr_type(expr, scope)? != *ty {
+                return Err(
+                    "type annotation must preserve the resolved type and nullability".into(),
+                );
+            }
+            Ok(ty.clone())
+        }
+        Expr::NumericCast {
+            expr,
+            target,
+            nullable,
+        } => {
+            let source = infer_expr_type(expr, scope)?;
+            if !numeric(&source)
+                || (target == &crate::ir::NumericType::Int64 && source.base() != &Type::Int)
+            {
+                return Err("canonical numeric conversion requires an integer source for Int64, or a numeric source for Float64".into());
+            }
+            if *nullable != source.is_nullable() {
+                return Err("numeric conversion must preserve nullability".into());
+            }
+            Ok(target.ty(*nullable))
+        }
+        Expr::CheckedIntSum { expr } => {
+            if infer_expr_type(expr, scope)?.base() != &Type::Int {
+                return Err("checked integer sum expects Int or Int?".into());
+            }
+            Ok(Type::Int.nullable())
+        }
         Expr::Column { relation, name } => scope
             .iter()
             .find(|f| f.relation == *relation && f.name == *name)

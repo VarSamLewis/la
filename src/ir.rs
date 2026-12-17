@@ -7,8 +7,10 @@
 /// A scalar type in the v0 IR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
+    /// Signed 64-bit integer; scalar arithmetic is checked at this width.
     Int,
     Decimal,
+    /// Binary64 arithmetic, including widened binary32 source values.
     Float,
     Nullable(Box<Type>),
     Bool,
@@ -121,6 +123,22 @@ pub enum PhysicalRepresentation {
 /// A scalar expression in a query plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
+    /// Preserve a resolved logical type across physical column-path rewriting.
+    /// This is metadata only: it neither converts values nor refines nullability.
+    TypeAnnotation {
+        expr: Box<Expr>,
+        ty: Type,
+    },
+    /// Explicit, null-preserving canonical numeric representation.
+    NumericCast {
+        expr: Box<Expr>,
+        target: NumericType,
+        nullable: bool,
+    },
+    /// Signed-128 checked accumulation, followed by a checked signed-64 result.
+    CheckedIntSum {
+        expr: Box<Expr>,
+    },
     /// A column reference qualified by relation alias/name.
     Column {
         relation: String,
@@ -176,6 +194,76 @@ pub enum Expr {
         expr: Box<Expr>,
         ty: Type,
     },
+}
+
+impl Expr {
+    /// Visit this expression and all children, including guards and ADT checks.
+    pub fn visit(&self, visitor: &mut impl FnMut(&Expr)) {
+        visitor(self);
+        match self {
+            Self::Unary { expr, .. }
+            | Self::NumericCast { expr, .. }
+            | Self::CheckedIntSum { expr }
+            | Self::IsNull { expr, .. }
+            | Self::FieldAccess { expr, .. }
+            | Self::PatternBinding { expr, .. } => expr.visit(visitor),
+            Self::TypeAnnotation { expr, .. } => expr.visit(visitor),
+            Self::Binary { left, right, .. } => {
+                left.visit(visitor);
+                right.visit(visitor);
+            }
+            Self::Call { args, .. } => {
+                for arg in args {
+                    arg.visit(visitor);
+                }
+            }
+            Self::Case {
+                subject,
+                arms,
+                invalid,
+            } => {
+                subject.visit(visitor);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        guard.visit(visitor);
+                    }
+                    arm.value.visit(visitor);
+                }
+                if let Some(invalid) = invalid {
+                    invalid.visit(visitor);
+                }
+            }
+            Self::IfCase { arms, else_expr } => {
+                for (condition, value) in arms {
+                    condition.visit(visitor);
+                    value.visit(visitor);
+                }
+                else_expr.visit(visitor);
+            }
+            Self::Construct { fields, .. } => {
+                for (_, value) in fields {
+                    value.visit(visitor);
+                }
+            }
+            Self::Column { .. } | Self::Literal(_) => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumericType {
+    Int64,
+    Float64,
+}
+
+impl NumericType {
+    pub fn ty(self, nullable: bool) -> Type {
+        let ty = match self {
+            Self::Int64 => Type::Int,
+            Self::Float64 => Type::Float,
+        };
+        if nullable { ty.nullable() } else { ty }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,6 +401,35 @@ pub enum SortDirection {
 }
 
 impl Relation {
+    /// Visit all scalar expressions in this plan and its inputs.
+    pub fn visit_exprs(&self, visitor: &mut impl FnMut(&Expr)) {
+        match self {
+            Self::Filter { predicate, .. } => predicate.visit(visitor),
+            Self::Project { columns, .. } => {
+                for column in columns {
+                    column.expr.visit(visitor);
+                }
+            }
+            Self::Join { condition, .. } => condition.visit(visitor),
+            Self::Aggregate {
+                keys, aggregates, ..
+            } => {
+                for column in keys.iter().chain(aggregates) {
+                    column.expr.visit(visitor);
+                }
+            }
+            Self::Sort { keys, .. } => {
+                for key in keys {
+                    key.expr.visit(visitor);
+                }
+            }
+            Self::Scan { .. } | Self::Limit { .. } | Self::Distinct { .. } => {}
+        }
+        for input in self.inputs() {
+            input.visit_exprs(visitor);
+        }
+    }
+
     /// Return the output schema of this relation node.
     pub fn schema(&self) -> &[Field] {
         match self {

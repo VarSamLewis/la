@@ -25,6 +25,8 @@ pub mod fmt;
 pub mod ir;
 /// AST -> IR lowering pass.
 pub mod lower;
+/// Canonical numeric conversions and checked aggregate lowering.
+pub mod numeric;
 /// Parser implementation for the v0 La surface syntax.
 pub mod parser;
 /// Backend-independent logical-to-physical schema lowering.

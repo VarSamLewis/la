@@ -11,9 +11,41 @@
 
 use crate::ir;
 
-/// Emit a SQL query string for a relational IR node.
+/// Emit DuckDB SQL, checking target contracts even for standalone library use.
+/// Other dialects must provide their own Backend::emit_sql implementation.
 pub fn emit_sql(relation: &ir::Relation) -> Result<String, String> {
-    let query = shape_query(relation)?;
+    let relation = crate::numeric::lower_plan(relation)?;
+    crate::backend::contracts::check_contracts(
+        std::slice::from_ref(&relation),
+        crate::backend::capabilities::BackendCapabilities::DUCKDB,
+        &crate::backend::contracts::NumericCatalog::default(),
+    )
+    .map_err(|diagnostic| diagnostic.to_string())?;
+    let mut query = shape_query(&relation)?;
+    if matches!(query.select, SelectList::Wildcard) {
+        query.select = SelectList::Items(
+            relation
+                .schema()
+                .iter()
+                .map(|field| {
+                    let alias = match &query.from {
+                        FromSource::Subquery { alias, .. } => alias,
+                        _ => &field.relation,
+                    };
+                    SelectItem {
+                        expr: crate::numeric::canonical(
+                            ir::Expr::Column {
+                                relation: alias.clone(),
+                                name: field.name.clone(),
+                            },
+                            &field.ty,
+                        ),
+                        alias: Some(field.name.clone()),
+                    }
+                })
+                .collect(),
+        );
+    }
     let mut sql = render_query(&query)?;
     sql.push(';');
     Ok(sql)
@@ -120,7 +152,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 });
                 Ok(q)
             } else {
-                Ok(wrap_query(q, relation, |q| {
+                Ok(wrap_query(q, input, |q| {
                     q.where_clause = Some(predicate.clone());
                 }))
             }
@@ -133,7 +165,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.select = SelectList::Items(items);
                 Ok(q)
             } else {
-                Ok(wrap_query(q, relation, |q| {
+                Ok(wrap_query(q, input, |q| {
                     q.select = SelectList::Items(items);
                 }))
             }
@@ -152,7 +184,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
             for key in keys {
                 items.push(SelectItem {
                     expr: key.expr.clone(),
-                    alias: None,
+                    alias: if matches!(&key.expr, ir::Expr::Column { name, .. } if name == &key.name) { None } else { Some(key.name.clone()) },
                 });
             }
             for agg in aggregates {
@@ -167,7 +199,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.group_by = keys.iter().map(|k| k.expr.clone()).collect();
                 Ok(q)
             } else {
-                Ok(wrap_query(q, relation, |q| {
+                Ok(wrap_query(q, input, |q| {
                     q.select = SelectList::Items(items);
                     q.group_by = keys.iter().map(|k| k.expr.clone()).collect();
                 }))
@@ -187,7 +219,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.order_by = order_by;
                 Ok(q)
             } else {
-                Ok(wrap_query(q, relation, |q| {
+                Ok(wrap_query(q, input, |q| {
                     q.order_by = order_by;
                 }))
             }
@@ -199,7 +231,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.limit = Some(*count);
                 Ok(q)
             } else {
-                Ok(wrap_query(q, relation, |q| {
+                Ok(wrap_query(q, input, |q| {
                     q.limit = Some(*count);
                 }))
             }
@@ -211,7 +243,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.distinct = true;
                 Ok(q)
             } else {
-                Ok(wrap_query(q, relation, |q| {
+                Ok(wrap_query(q, input, |q| {
                     q.distinct = true;
                 }))
             }
@@ -470,6 +502,18 @@ fn render_order_item(item: &OrderItem) -> Result<String, String> {
 /// Render a scalar IR expression as SQL.
 fn render_expr(expr: &ir::Expr) -> Result<String, String> {
     match expr {
+        ir::Expr::NumericCast { expr, target, .. } => Ok(format!(
+            "CAST({} AS {})",
+            render_expr(expr)?,
+            match target {
+                ir::NumericType::Int64 => "BIGINT",
+                ir::NumericType::Float64 => "DOUBLE",
+            }
+        )),
+        ir::Expr::CheckedIntSum { expr } => Ok(format!(
+            "CAST(SUM(CAST({} AS HUGEINT)) AS BIGINT)",
+            render_expr(expr)?
+        )),
         ir::Expr::Column { relation, name } => Ok(format!("{relation}.{name}")),
         ir::Expr::Literal(lit) => Ok(match lit {
             ir::Literal::Int(v) => format!("CAST('{v}' AS BIGINT)"),
@@ -636,6 +680,7 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
             Ok(format!("({}).{}", render_expr(expr)?, field))
         }
         ir::Expr::PatternBinding { expr, .. } => render_expr(expr),
+        ir::Expr::TypeAnnotation { expr, .. } => render_expr(expr),
     }
 }
 
@@ -673,12 +718,12 @@ customers
         let sql = emit_sql(&plans[0]).expect("sql");
         let expected = "\
 SELECT
-    c.CUSTOMER_ID,
-    AVG(s.AMOUNT) AS AVG_AMOUNT
+    CAST(c.CUSTOMER_ID AS BIGINT) AS CUSTOMER_ID,
+    CAST(AVG(CAST(s.AMOUNT AS DOUBLE)) AS DOUBLE) AS AVG_AMOUNT
 FROM CUSTOMER c
 LEFT JOIN SALES s
-    ON (c.CUSTOMER_ID = s.CUSTOMER_ID)
-GROUP BY c.CUSTOMER_ID;";
+    ON (CAST(c.CUSTOMER_ID AS BIGINT) = CAST(s.CUSTOMER_ID AS BIGINT))
+GROUP BY CAST(c.CUSTOMER_ID AS BIGINT);";
         assert_eq!(sql, expected);
     }
 
@@ -736,7 +781,7 @@ customers
         let plans = lower_file(&ast).expect("lower");
         let sql = emit_sql(&plans[0]).expect("sql");
         assert!(sql.contains("INNER JOIN SALES s"));
-        assert!(sql.contains("ON (c.CUSTOMER_ID = s.CUSTOMER_ID)"));
+        assert!(sql.contains("ON (CAST(c.CUSTOMER_ID AS BIGINT) = CAST(s.CUSTOMER_ID AS BIGINT))"));
         assert!(sql.contains("c.NAME"));
         assert!(sql.contains("s.AMOUNT"));
     }
@@ -758,7 +803,7 @@ customers |> filter(.CUSTOMER_ID >= 1 and .NAME != "Alice")
         let sql = emit_sql(&plans[0]).expect("sql");
         assert!(
             sql.contains(
-                "WHERE ((t0.CUSTOMER_ID >= CAST('1' AS BIGINT)) AND (t0.NAME != 'Alice'))"
+                "WHERE ((CAST(t0.CUSTOMER_ID AS BIGINT) >= CAST('1' AS BIGINT)) AND (t0.NAME != 'Alice'))"
             )
         );
     }
@@ -800,7 +845,7 @@ sales
         assert!(agg_sql.contains("SUM(t0.AMOUNT) AS TOTAL"));
         assert!(agg_sql.contains("MIN(t0.AMOUNT) AS MIN_A"));
         assert!(agg_sql.contains("MAX(t0.AMOUNT) AS MAX_A"));
-        assert!(agg_sql.contains("COUNT(t0.SALE_ID) AS N"));
+        assert!(agg_sql.contains("CAST(COUNT(CAST(t0.SALE_ID AS BIGINT)) AS BIGINT) AS N"));
     }
 
     #[test]

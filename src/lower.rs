@@ -214,7 +214,7 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
         }
     }
 
-    Ok(plans)
+    plans.iter().map(crate::numeric::lower_plan).collect()
 }
 
 fn is_table_type(name: &str) -> bool {
@@ -2607,7 +2607,7 @@ table<Sale>("SALES")
             sql.contains("WHERE (t0.AMOUNT > CAST('0' AS BIGINT))"),
             "{sql}"
         );
-        assert!(sql.contains("t0.SALE_ID AS ID"), "{sql}");
+        assert!(sql.contains("CAST(t0.SALE_ID AS BIGINT) AS ID"), "{sql}");
     }
 
     #[test]
@@ -2622,7 +2622,9 @@ table<Row>("ROWS") |> map(r -> { VALUE = apply(increment, r.VALUE) })
         let plans = lower_file(&file).expect("lower higher-order example");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
         assert!(
-            sql.contains("(t0.VALUE + CAST('1' AS BIGINT)) AS VALUE"),
+            sql.contains(
+                "CAST((CAST(t0.VALUE AS BIGINT) + CAST('1' AS BIGINT)) AS BIGINT) AS VALUE"
+            ),
             "{sql}"
         );
     }
@@ -2642,9 +2644,12 @@ table<Row>("ROWS") |> map(r -> {
         let file = parse_file(source).expect("parse closure example");
         let plans = lower_file(&file).expect("lower closure example");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
-        assert!(sql.contains("t0.VALUE + t0.OFFSET"), "{sql}");
         assert!(
-            sql.contains("CASE WHEN t0.USE_INCREMENT THEN (t0.VALUE + CAST('1' AS BIGINT)) ELSE (t0.VALUE * CAST('2' AS BIGINT)) END"),
+            sql.contains("CAST(t0.VALUE AS BIGINT) + CAST(t0.OFFSET AS BIGINT)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("CASE WHEN t0.USE_INCREMENT THEN CAST((CAST(t0.VALUE AS BIGINT) + CAST('1' AS BIGINT)) AS BIGINT) ELSE CAST((CAST(t0.VALUE AS BIGINT) * CAST('2' AS BIGINT)) AS BIGINT) END"),
             "{sql}"
         );
     }
@@ -2661,7 +2666,9 @@ table<Sale>("SALES") |> map_amount(x -> x + 1)
         let plans = lower_file(&file).expect("lower relational closure");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
         assert!(
-            sql.contains("(t0.AMOUNT + CAST('1' AS BIGINT)) AS AMOUNT"),
+            sql.contains(
+                "CAST((CAST(t0.AMOUNT AS BIGINT) + CAST('1' AS BIGINT)) AS BIGINT) AS AMOUNT"
+            ),
             "{sql}"
         );
     }
@@ -2861,8 +2868,8 @@ rows |> select {
 "#;
         let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
         let sql = crate::sql::emit_sql(&plans[0]).expect("SQL emission");
-        assert!(sql.contains("RESULT_SUCCESS_AMOUNT + CAST('1' AS BIGINT)"));
-        assert!(sql.contains("RESULT_FAILURE_CODE + CAST('0' AS BIGINT)"));
+        assert!(sql.contains("RESULT_SUCCESS_AMOUNT AS BIGINT) + CAST('1' AS BIGINT)"));
+        assert!(sql.contains("RESULT_FAILURE_CODE AS BIGINT) + CAST('0' AS BIGINT)"));
     }
 
     #[test]
@@ -2881,7 +2888,7 @@ rows |> select {
         let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
         let sql = crate::sql::emit_sql(&plans[0]).expect("SQL emission");
         assert!(
-            sql.contains("WHEN (t0.RESULT_TAG = 'Success') AND ((t0.RESULT_SUCCESS_AMOUNT > CAST('0' AS BIGINT)))"),
+            sql.contains("WHEN (t0.RESULT_TAG = 'Success') AND ((CAST(t0.RESULT_SUCCESS_AMOUNT AS BIGINT) > CAST('0' AS BIGINT)))"),
             "{sql}"
         );
         assert!(sql.contains("WHEN TRUE THEN CAST('0' AS BIGINT)"));

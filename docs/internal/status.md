@@ -17,6 +17,12 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
   `avg`, `count`, `sum`, `min`, `max`, `coalesce`, and `to_float`.
 - Name resolution, type/shape validation, SQL generation, DuckDB catalog
   checks, and query execution.
+- Compiler-side backend capability checks, conservative Decimal range tracking
+  from literals/catalog metadata, and structured semantic-contract diagnostics.
+  Non-DuckDB profiles are reference models only, not additional connectors.
+- Canonical signed-64 Int arithmetic/results, binary64 Float calculations,
+  explicit pre-aggregate AVG conversion, and checked integer sums with signed-128
+  accumulation and signed-64 nullable results.
 - `parse`, `compile`, and `run`. Generated SQL is written to
   `target/<source-name>.sql` by `compile` and `run`.
 - `repl`: multiline semicolon-terminated submissions, editable session history,

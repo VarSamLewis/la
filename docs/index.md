@@ -50,6 +50,7 @@ Choose a page based on what you want to do:
 - [Type system and nullability](explanation/type-system-and-nullability.md).
 
 Internal documentation: [status](internal/status.md), [IR](internal/ir.md),
+[backend semantic contracts](internal/backend-contracts.md),
 [lowering](internal/lowering.md), [development setup](internal/development.md),
 [documentation requirements](internal/documentation-requirements.md), and
 [project plan](internal/plan.md).

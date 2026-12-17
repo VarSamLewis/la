@@ -33,12 +33,21 @@ la compile [--db <database>] <file.la> [database]
 ```
 
 Checks the source, consults the DuckDB catalog for referenced tables and
-declared column/type compatibility, then emits SQL. The SQL is printed and
+declared column/type compatibility, checks backend semantic contracts, then
+emits SQL. The SQL is printed and
 written to `target/<source-name>.sql` (creating `target/` if needed). A database
 path can be supplied with `--db` or positionally as supported by the CLI.
 
 Compilation is query compilation, not schema migration: it does not create
 tables or install `CHECK` constraints.
+
+Backend-contract checks inspect numeric type metadata, not table rows. They
+reject unsupported exact Decimal ranges or incompatible arithmetic semantics
+before SQL emission. Errors include a stable code (for example,
+`E_DECIMAL_PRECISION`), query/output context, the expression, the target's limit,
+and a suggested remedy. `parse` remains backend-independent and can accept a
+literal or expression that a particular compilation target cannot support.
+See [backend semantic contracts](../internal/backend-contracts.md).
 
 ## `la run`
 
@@ -125,8 +134,9 @@ The tool reports progress through applicable stages:
 3. Name and schema resolution.
 4. Type and pipeline-shape checks.
 5. DuckDB catalog checks (`compile` and `run`).
-6. SQL emission.
-7. SQL execution (`run` only).
+6. Backend semantic-contract checks (`compile` and `run`).
+7. SQL emission.
+8. SQL execution (`run` only).
 
 `parse` is backend-independent. `compile`, `run`, and `repl` currently require DuckDB.
 

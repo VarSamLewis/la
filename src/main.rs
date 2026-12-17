@@ -366,7 +366,9 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
         }
     }
 
-    // Stage 6: SQL emission.
+    check_backend_contracts(path, db_path, &plans, "compile");
+
+    // SQL emission follows catalog and backend-contract checks.
     print_check_event(CheckEvent {
         step: "sql",
         label: "SQL emission",
@@ -423,6 +425,28 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
     println!("SQL written to {}", sql_artifact.display());
 }
 
+fn check_backend_contracts(path: &str, db_path: &str, plans: &[la::ir::Relation], command: &str) {
+    print_check_event(CheckEvent {
+        step: "contracts",
+        label: "Backend contracts",
+        status: StepStatus::Running,
+    });
+    if let Err(err) = la::backend::duckdb::check_contracts(db_path, plans) {
+        print_check_event(CheckEvent {
+            step: "contracts",
+            label: "Backend contracts",
+            status: StepStatus::Failed(err.clone()),
+        });
+        eprintln!("\n{path}: {command} failed\n[backend contracts] {err}");
+        process::exit(1);
+    }
+    print_check_event(CheckEvent {
+        step: "contracts",
+        label: "Backend contracts",
+        status: StepStatus::Ok,
+    });
+}
+
 /// Handle `la run`.
 fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
     println!("Running {path}");
@@ -469,6 +493,8 @@ fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
         label: "Catalog checks",
         status: StepStatus::Ok,
     });
+
+    check_backend_contracts(path, db_path, &plans, "run");
 
     // SQL emission.
     print_check_event(CheckEvent {

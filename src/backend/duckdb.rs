@@ -230,6 +230,24 @@ fn struct_type_compatible(prefix: &str, fields: &[ir::Field], data_type: &str) -
     actual.starts_with("struct(")
         && fields.iter().all(|field| {
             let name = relative_field_name(prefix, field);
+            let numeric_types: &[&str] = match field.ty.base() {
+                ir::Type::Int => &[
+                    "tinyint",
+                    "smallint",
+                    "integer",
+                    "bigint",
+                    "utinyint",
+                    "usmallint",
+                    "uinteger",
+                ],
+                ir::Type::Float => &["float", "double", "real"],
+                _ => &[],
+            };
+            if !numeric_types.is_empty() {
+                return numeric_types
+                    .iter()
+                    .any(|ty| actual.contains(&format!("{name}{ty}")));
+            }
             let ty = if field.name.ends_with("_TAG") {
                 "varchar"
             } else {
@@ -330,6 +348,9 @@ fn rewrite_expr(expr: &mut ir::Expr, rewrites: &[ColumnRewrite]) {
             }
         }
         ir::Expr::Unary { expr, .. } => rewrite_expr(expr, rewrites),
+        ir::Expr::NumericCast { expr, .. } | ir::Expr::CheckedIntSum { expr } => {
+            rewrite_expr(expr, rewrites)
+        }
         ir::Expr::Binary { left, right, .. } => {
             rewrite_expr(left, rewrites);
             rewrite_expr(right, rewrites);
@@ -365,11 +386,93 @@ fn rewrite_expr(expr: &mut ir::Expr, rewrites: &[ColumnRewrite]) {
         ir::Expr::IsNull { expr, .. } => rewrite_expr(expr, rewrites),
         ir::Expr::FieldAccess { expr, .. } => rewrite_expr(expr, rewrites),
         ir::Expr::PatternBinding { expr, .. } => rewrite_expr(expr, rewrites),
+        ir::Expr::TypeAnnotation { expr, .. } => rewrite_expr(expr, rewrites),
         ir::Expr::Literal(_) => {}
     }
 }
 
 impl Backend for DuckDbBackend {
+    fn capabilities(&self) -> super::capabilities::BackendCapabilities {
+        super::capabilities::BackendCapabilities::DUCKDB
+    }
+
+    fn emit_sql(&self, plan: &ir::Relation) -> Result<String, String> {
+        self.check_catalog(std::slice::from_ref(plan))?;
+        self.check_contracts(std::slice::from_ref(plan))?;
+        crate::sql::emit_sql(plan)
+    }
+
+    fn numeric_catalog(
+        &self,
+        plans: &[ir::Relation],
+    ) -> Result<super::contracts::NumericCatalog, String> {
+        let mut catalog = super::contracts::NumericCatalog::default();
+        for (index, plan) in plans.iter().enumerate() {
+            let mut native_paths = std::collections::BTreeSet::new();
+            plan.visit_exprs(&mut |expr| {
+                if let ir::Expr::Column { relation, name } = expr
+                    && name.contains('.')
+                {
+                    native_paths.insert((relation.clone(), name.clone()));
+                }
+            });
+            for scan in collect_scans(plan) {
+                for (name, ty) in self.table_columns(&scan.table)? {
+                    if let Some(domain) = numeric_domain(&ty) {
+                        // Resolve case using the La schema, not catalog spelling.
+                        if let Some(field) = scan
+                            .schema
+                            .iter()
+                            .find(|field| field.name.eq_ignore_ascii_case(&name))
+                        {
+                            catalog.insert_for_query(index + 1, &scan.alias, &field.name, domain);
+                        }
+                    }
+                }
+                // DESCRIBE binds column types only; it never evaluates or scans rows.
+                // This keeps native STRUCT payload precision as precise as flattened
+                // payload precision, including optional/nested ADT fields.
+                let paths = native_paths
+                    .iter()
+                    .filter(|(alias, _)| alias == &scan.alias)
+                    .collect::<Vec<_>>();
+                if !paths.is_empty() {
+                    let expressions = paths
+                        .iter()
+                        .map(|(_, name)| {
+                            std::iter::once(scan.alias.as_str())
+                                .chain(name.split('.'))
+                                .map(quote_identifier)
+                                .collect::<Vec<_>>()
+                                .join(".")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let query = format!(
+                        "DESCRIBE SELECT {expressions} FROM {} AS {}",
+                        quote_identifier(&scan.table),
+                        quote_identifier(&scan.alias)
+                    );
+                    let mut statement = self
+                        .connection
+                        .prepare(&query)
+                        .map_err(|err| format!("numeric catalog type inspection failed: {err}"))?;
+                    let types = statement
+                        .query_map([], |row| row.get::<_, String>(1))
+                        .map_err(|err| format!("numeric catalog type inspection failed: {err}"))?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|err| format!("numeric catalog type decoding failed: {err}"))?;
+                    for ((_, path), ty) in paths.into_iter().zip(types) {
+                        if let Some(domain) = numeric_domain(&ty) {
+                            catalog.insert_for_query(index + 1, &scan.alias, path, domain);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(catalog)
+    }
+
     fn check_catalog(&self, plans: &[ir::Relation]) -> Result<(), String> {
         for scan in plans.iter().flat_map(collect_scans) {
             let mut statement = self
@@ -396,6 +499,33 @@ impl Backend for DuckDbBackend {
                 let actual = columns.iter().find(|(name, _)| name.eq_ignore_ascii_case(&field.name))
                     .ok_or_else(|| format!("catalog check failed: table `{}` is missing column `{}` declared in La schema", scan.table, field.name))?;
                 if !types_compatible(&field.ty, &actual.1) {
+                    if field.ty.base() == &ir::Type::Int
+                        && matches!(
+                            actual.1.to_ascii_uppercase().as_str(),
+                            "UBIGINT" | "HUGEINT" | "UHUGEINT"
+                        )
+                    {
+                        return Err(crate::error::ContractDiagnostic {
+                            code: crate::error::ContractCode::IntegerRange,
+                            backend: "DuckDB",
+                            context: format!("table `{}`, column `{}`", scan.table, field.name),
+                            expression: format!("{}.{}", scan.alias, field.name),
+                            required: "signed 64-bit Int (-9223372036854775808 through 9223372036854775807)".into(),
+                            limitation: format!("catalog type `{}` has a wider range; La will not silently narrow or wrap it", actual.1),
+                            help: "use a signed-64-compatible source column/view, or declare approximate input as Float when that is the actual source representation".into(),
+                        }.to_string());
+                    }
+                    if field.ty.base() == &ir::Type::Decimal {
+                        return Err(crate::error::ContractDiagnostic {
+                            code: crate::error::ContractCode::DecimalCatalog,
+                            backend: "DuckDB",
+                            context: format!("table `{}`, column `{}`", scan.table, field.name),
+                            expression: format!("{}.{}", scan.alias, field.name),
+                            required: "an exact Decimal catalog type".into(),
+                            limitation: format!("catalog type `{}` is not an exact DECIMAL/NUMERIC representation; casting cannot restore previously lost precision", actual.1),
+                            help: "declare the actual approximate column as Float, or use an exact DECIMAL source column; La will not silently convert Float into Decimal".into(),
+                        }.to_string());
+                    }
                     return Err(format!(
                         "catalog check failed: table `{}` column `{}` has type `{}` in DuckDB, but La declares `{}`",
                         scan.table,
@@ -534,6 +664,10 @@ pub fn check_catalog(path: &str, plans: &[ir::Relation]) -> Result<(), String> {
     DuckDbBackend::open(path)?.check_catalog(plans)
 }
 
+pub fn check_contracts(path: &str, plans: &[ir::Relation]) -> Result<(), String> {
+    DuckDbBackend::open(path)?.check_contracts(plans)
+}
+
 pub fn run(path: &str, sql: &str) -> Result<String, String> {
     DuckDbBackend::open(path)?.run(sql)
 }
@@ -570,7 +704,10 @@ fn collect_scans(plan: &ir::Relation) -> Vec<ScanInfo> {
 fn types_compatible(la_ty: &ir::Type, duckdb_ty: &str) -> bool {
     let db = duckdb_ty.trim().to_ascii_uppercase();
     match la_ty {
-        ir::Type::Int => db.contains("INT"),
+        ir::Type::Int => matches!(
+            db.as_str(),
+            "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "UTINYINT" | "USMALLINT" | "UINTEGER"
+        ),
         ir::Type::Decimal => ["DECIMAL", "NUMERIC"].iter().any(|kind| db.contains(kind)),
         ir::Type::Float => ["FLOAT", "REAL", "DOUBLE"]
             .iter()
@@ -581,6 +718,36 @@ fn types_compatible(la_ty: &ir::Type, duckdb_ty: &str) -> bool {
         ir::Type::Enum(_) => db.contains("CHAR") || db.contains("TEXT") || db.contains("STRING"),
         ir::Type::Adt(_) => db.contains("STRUCT"),
     }
+}
+
+fn numeric_domain(duckdb_ty: &str) -> Option<super::contracts::NumericDomain> {
+    use super::contracts::{DecimalShape, NumericDomain};
+    let ty = duckdb_ty.trim().to_ascii_uppercase();
+    if let Some(parameters) = ty
+        .strip_prefix("DECIMAL(")
+        .and_then(|ty| ty.strip_suffix(')'))
+    {
+        let (precision, scale) = parameters.split_once(',')?;
+        return Some(NumericDomain::Decimal(DecimalShape {
+            precision: precision.trim().parse().ok()?,
+            scale: scale.trim().parse().ok()?,
+        }));
+    }
+    let digits = match ty.as_str() {
+        "TINYINT" | "UTINYINT" => 3,
+        "SMALLINT" | "USMALLINT" => 5,
+        "INTEGER" | "UINTEGER" => 10,
+        "BIGINT" => 19,
+        "UBIGINT" => 20,
+        "HUGEINT" | "UHUGEINT" => 39,
+        "FLOAT" | "DOUBLE" | "REAL" => return Some(NumericDomain::Float),
+        _ => return None,
+    };
+    Some(NumericDomain::Integer { digits })
+}
+
+fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 #[cfg(test)]

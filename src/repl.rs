@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::{ast, backend::Backend, fmt, lower, parse_file, sql, validate};
+use crate::{ast, backend::Backend, fmt, lower, parse_file, validate};
 
 /// Pending input. Only a final semicolon outside strings/comments submits it.
 #[derive(Default)]
@@ -142,9 +142,12 @@ impl<B: Backend> Session<B> {
         self.backend
             .check_catalog(&plans)
             .map_err(|err| format!("[catalog] {err}"))?;
+        self.backend
+            .check_contracts(&plans)
+            .map_err(|err| format!("[backend contracts] {err}"))?;
         let sqls = plans
             .iter()
-            .map(sql::emit_sql)
+            .map(|plan| self.backend.emit_sql(plan))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|err| format!("[sql] {err}"))?;
         let mut outputs = Vec::new();
@@ -295,6 +298,13 @@ mod tests {
     }
 
     impl Backend for Rc<MockBackend> {
+        fn capabilities(&self) -> crate::backend::capabilities::BackendCapabilities {
+            crate::backend::capabilities::BackendCapabilities::DUCKDB
+        }
+
+        fn emit_sql(&self, plan: &ir::Relation) -> Result<String, String> {
+            crate::sql::emit_sql(plan)
+        }
         fn check_catalog(&self, _plans: &[ir::Relation]) -> Result<(), String> {
             if self.reject_catalog.get() {
                 Err("catalog unavailable".into())

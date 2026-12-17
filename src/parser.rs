@@ -801,12 +801,10 @@ fn string_lit_value(input: &mut &str) -> ModalResult<String> {
 fn number_lit(input: &mut &str) -> ModalResult<Expr> {
     let start = *input;
     let whole: &str = digit1.parse_next(input)?;
-    let mut scale = 0;
     let decimal = input.starts_with('.');
     if decimal {
         *input = &input[1..];
-        let fraction: &str = digit1.parse_next(input)?;
-        scale = fraction.len();
+        let _: &str = digit1.parse_next(input)?;
     }
     let text = &start[..start.len() - input.len()];
     if input.starts_with('f') {
@@ -814,10 +812,7 @@ fn number_lit(input: &mut &str) -> ModalResult<Expr> {
         return Ok(Expr::Float(text.to_string()));
     }
     if decimal {
-        let precision = whole.trim_start_matches('0').len() + scale;
-        if precision.max(1) > 38 || scale > 38 {
-            return Err(winnow::error::ErrMode::Cut(ContextError::new()));
-        }
+        // Precision is a target capability, not a grammar restriction.
         Ok(Expr::Decimal(text.to_string()))
     } else {
         whole

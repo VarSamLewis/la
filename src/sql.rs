@@ -23,28 +23,7 @@ pub fn emit_sql(relation: &ir::Relation) -> Result<String, String> {
     .map_err(|diagnostic| diagnostic.to_string())?;
     let mut query = shape_query(&relation)?;
     if matches!(query.select, SelectList::Wildcard) {
-        query.select = SelectList::Items(
-            relation
-                .schema()
-                .iter()
-                .map(|field| {
-                    let alias = match &query.from {
-                        FromSource::Subquery { alias, .. } => alias,
-                        _ => &field.relation,
-                    };
-                    SelectItem {
-                        expr: crate::numeric::canonical(
-                            ir::Expr::Column {
-                                relation: alias.clone(),
-                                name: field.name.clone(),
-                            },
-                            &field.ty,
-                        ),
-                        alias: Some(field.name.clone()),
-                    }
-                })
-                .collect(),
-        );
+        query.select = SelectList::Items(visible_items(&relation, &query.from));
     }
     let mut sql = render_query(&query)?;
     sql.push(';');
@@ -152,7 +131,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 });
                 Ok(q)
             } else {
-                Ok(wrap_query(q, input, |q| {
+                Ok(wrap_query(q, input, true, |q| {
                     q.where_clause = Some(predicate.clone());
                 }))
             }
@@ -165,7 +144,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.select = SelectList::Items(items);
                 Ok(q)
             } else {
-                Ok(wrap_query(q, input, |q| {
+                Ok(wrap_query(q, input, true, |q| {
                     q.select = SelectList::Items(items);
                 }))
             }
@@ -199,7 +178,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.group_by = keys.iter().map(|k| k.expr.clone()).collect();
                 Ok(q)
             } else {
-                Ok(wrap_query(q, input, |q| {
+                Ok(wrap_query(q, input, false, |q| {
                     q.select = SelectList::Items(items);
                     q.group_by = keys.iter().map(|k| k.expr.clone()).collect();
                 }))
@@ -219,7 +198,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.order_by = order_by;
                 Ok(q)
             } else {
-                Ok(wrap_query(q, input, |q| {
+                Ok(wrap_query(q, input, false, |q| {
                     q.order_by = order_by;
                 }))
             }
@@ -231,7 +210,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.limit = Some(*count);
                 Ok(q)
             } else {
-                Ok(wrap_query(q, input, |q| {
+                Ok(wrap_query(q, input, true, |q| {
                     q.limit = Some(*count);
                 }))
             }
@@ -243,7 +222,7 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
                 q.distinct = true;
                 Ok(q)
             } else {
-                Ok(wrap_query(q, input, |q| {
+                Ok(wrap_query(q, input, false, |q| {
                     q.distinct = true;
                 }))
             }
@@ -331,17 +310,86 @@ fn can_merge_distinct(q: &SqlQuery) -> bool {
         && matches!(q.select, SelectList::Wildcard)
 }
 
-fn wrap_query<F>(inner: SqlQuery, relation: &ir::Relation, mutate: F) -> SqlQuery
+/// Cross a SQL scope boundary without relying on subquery output order.
+/// Hidden keys belong only to SQL shaping, never to the logical output schema.
+fn wrap_query<F>(
+    mut inner: SqlQuery,
+    relation: &ir::Relation,
+    preserve_order: bool,
+    mutate: F,
+) -> SqlQuery
 where
     F: FnOnce(&mut SqlQuery),
 {
     let alias = subquery_alias(relation);
+    let mut order_by = Vec::new();
+    if preserve_order && !inner.order_by.is_empty() {
+        if matches!(inner.select, SelectList::Wildcard) {
+            inner.select = SelectList::Items(visible_items(relation, &inner.from));
+        }
+        let SelectList::Items(items) = &mut inner.select else {
+            unreachable!()
+        };
+        for (index, key) in inner.order_by.iter().enumerate() {
+            let mut name = format!("__la_order_{index}");
+            while relation
+                .schema()
+                .iter()
+                .any(|field| field.name.eq_ignore_ascii_case(&name))
+                || items.iter().any(|item| {
+                    item.alias
+                        .as_ref()
+                        .is_some_and(|alias| alias.eq_ignore_ascii_case(&name))
+                })
+            {
+                name.push('_');
+            }
+            items.push(SelectItem {
+                expr: key.expr.clone(),
+                alias: Some(name.clone()),
+            });
+            order_by.push(OrderItem {
+                expr: ir::Expr::Column {
+                    relation: alias.clone(),
+                    name,
+                },
+                direction: key.direction.clone(),
+            });
+        }
+    }
     let mut q = simple_query(FromSource::Subquery {
         query: Box::new(inner),
         alias,
     });
+    // Explicitly select logical outputs: hidden ordering columns must not leak,
+    // especially into DISTINCT, where they would change row equality.
+    q.select = SelectList::Items(visible_items(relation, &q.from));
+    q.order_by = order_by;
     mutate(&mut q);
     q
+}
+
+fn visible_items(relation: &ir::Relation, from: &FromSource) -> Vec<SelectItem> {
+    relation
+        .schema()
+        .iter()
+        .map(|field| {
+            let alias = match from {
+                FromSource::Subquery { alias, .. } => alias,
+                _ => &field.relation,
+            };
+            SelectItem {
+                expr: crate::numeric::canonical(
+                    ir::Expr::Column {
+                        relation: alias.clone(),
+                        name: field.name.clone(),
+                    },
+                    &field.ty,
+                ),
+                alias: Some(field.name.clone()),
+            }
+        })
+        .collect()
 }
 
 /// Shape a relation as a SQL FROM source.
@@ -496,7 +544,7 @@ fn render_order_item(item: &OrderItem) -> Result<String, String> {
         ir::SortDirection::Asc => "ASC",
         ir::SortDirection::Desc => "DESC",
     };
-    Ok(format!("{expr} {dir}"))
+    Ok(format!("{expr} {dir} NULLS LAST"))
 }
 
 /// Render a scalar IR expression as SQL.

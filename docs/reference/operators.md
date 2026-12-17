@@ -122,7 +122,8 @@ Use `coalesce(sum(.AMOUNT), 0)` to supply a non-null fallback.
 Sort keys are applied in the order they appear. In the example, `.DATE` is the
 primary key (descending); `.ID` is the tie-breaker (ascending). Reversing the
 arguments reverses their priority. A key not wrapped in `asc(...)` or
-`desc(...)` uses the backend's default ascending order.
+`desc(...)` uses ascending order. NULLs sort **last** in both ascending and
+descending order, independently of database/session defaults.
 
 La compiles the whole pipeline to SQL; it does not run each step procedurally.
 The pipeline's relational meaning is preserved in the generated query. Thus
@@ -130,6 +131,21 @@ The pipeline's relational meaning is preserved in the generated query. Thus
 requested ordering. A limit without an ordering does not specify which rows are
 chosen. The compiler or database may change the physical execution strategy
 when that preserves the query's meaning.
+
+Ordering survives `filter`/`where`/`having`, `select`/`project`/`map`, and `limit`.
+A projection can omit, rename, or transform the sort keys without changing the
+established ordering: the compiler carries the original keys internally, without
+adding output columns. A subsequent `order_by`/`sort` replaces the earlier order;
+it is not a stable sort that uses the previous keys to break ties.
+
+Joins, grouping/aggregation, and `distinct()` clear ordering. Sort again after
+these operations if the output order matters. An earlier ordered limit still
+selects its rows before a later operation clears or replaces the ordering.
+
+Rows tied on **all** sort keys have unspecified relative order. An ordered limit
+may choose any of the tied rows at its cutoff; add a unique tie-breaker such as
+`order_by(desc(.score), .id)` for deterministic selection when `.id` is unique.
+La does not infer uniqueness or add implicit tie-breakers.
 
 `limit` takes a non-negative integer literal. `distinct()` removes duplicate
 output rows.

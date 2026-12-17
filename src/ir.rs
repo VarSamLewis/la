@@ -332,6 +332,10 @@ pub enum JoinKind {
 ///
 /// Each variant represents a relational operation. Schemas are carried explicitly
 /// so later stages know the output shape at every node.
+/// Ordering is established by Sort and preserved by Filter, Project, and Limit,
+/// including when Project drops/changes a sort key. Join, Aggregate, and Distinct
+/// clear ordering. SQL shaping carries hidden keys across scopes as needed;
+/// these are not logical schema fields. A later Sort replaces earlier ordering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Relation {
     /// Scan a physical table with a known schema and alias.
@@ -367,7 +371,7 @@ pub enum Relation {
         aggregates: Vec<NamedExpr>,
         schema: Vec<Field>,
     },
-    /// Sort rows.
+    /// Sort rows, NULLs last in either direction; ties have unspecified order.
     Sort {
         input: Box<Relation>,
         keys: Vec<SortKey>,

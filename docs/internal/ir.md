@@ -17,6 +17,16 @@ path rewriting; unlike `PatternBinding`, it cannot refine nullability. It emits
 only its underlying expression and prevents repeated lowering from guessing the
 type of a native STRUCT field from an already-rewritten scan schema.
 
+Ordering is a property of the relational tree: `Sort` establishes it;
+`Filter`, `Project` (including lowered maps), and `Limit` preserve it;
+`Join`, `Aggregate`, and `Distinct` clear it. Another `Sort` replaces it.
+SQL lowering tracks the effective keys in `SqlQuery.order_by`. At preserving
+subquery boundaries, it projects collision-safe hidden key columns and emits
+an outer `ORDER BY` referencing them. Logical output projections exclude these
+columns, including before DISTINCT so they cannot affect row equality. Inner
+ordered limits remain in place. Every key renders explicit `NULLS LAST`, in
+either direction; no stability or implicit tie-breaking is promised.
+
 ## 1. Type system
 
 ```rust

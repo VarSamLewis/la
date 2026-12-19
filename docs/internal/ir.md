@@ -27,6 +27,15 @@ columns, including before DISTINCT so they cannot affect row equality. Inner
 ordered limits remain in place. Every key renders explicit `NULLS LAST`, in
 either direction; no stability or implicit tie-breaking is promised.
 
+Join input aliasing renames scans directly, but wraps derived relations in an
+identity `Project` with a rebound output schema. Its expressions still reference
+the original input scope. SQL FROM shaping emits the projection as a subquery
+under the join lambda alias, so internal names, filters, aggregates, and ordered
+limits are not rewritten or moved across the join. Derived inputs must expose
+unique output names (case-insensitively for SQL), otherwise users must project
+distinct names first. This boundary preserves types and numeric catalog facts;
+left-join null extension still happens only in the join's output schema.
+
 ## 1. Type system
 
 ```rust

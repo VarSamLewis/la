@@ -288,10 +288,13 @@ fn optimize_relation(
             }
         }
         ir::Relation::Filter {
-            input, predicate, ..
+            input,
+            predicate,
+            schema,
         } => {
             optimize_relation(input, rewrites, selected_groups);
             rewrite_expr(predicate, rewrites);
+            *schema = input.schema().to_vec();
         }
         ir::Relation::Project { input, columns, .. } => {
             optimize_relation(input, rewrites, selected_groups);
@@ -303,11 +306,19 @@ fn optimize_relation(
             left,
             right,
             condition,
-            ..
+            kind,
+            schema,
         } => {
             optimize_relation(left, rewrites, selected_groups);
             optimize_relation(right, rewrites, selected_groups);
             rewrite_expr(condition, rewrites);
+            *schema = left.schema().to_vec();
+            schema.extend(right.schema().iter().cloned().map(|mut field| {
+                if *kind == ir::JoinKind::Left {
+                    field.ty = field.ty.nullable();
+                }
+                field
+            }));
         }
         ir::Relation::Aggregate {
             input,
@@ -320,14 +331,20 @@ fn optimize_relation(
                 rewrite_expr(&mut item.expr, rewrites);
             }
         }
-        ir::Relation::Sort { input, keys, .. } => {
+        ir::Relation::Sort {
+            input,
+            keys,
+            schema,
+        } => {
             optimize_relation(input, rewrites, selected_groups);
             for key in keys {
                 rewrite_expr(&mut key.expr, rewrites);
             }
+            *schema = input.schema().to_vec();
         }
-        ir::Relation::Limit { input, .. } | ir::Relation::Distinct { input, .. } => {
-            optimize_relation(input, rewrites, selected_groups)
+        ir::Relation::Limit { input, schema, .. } | ir::Relation::Distinct { input, schema } => {
+            optimize_relation(input, rewrites, selected_groups);
+            *schema = input.schema().to_vec();
         }
     }
 }

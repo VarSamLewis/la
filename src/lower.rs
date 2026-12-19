@@ -1220,6 +1220,12 @@ fn lower_join(
     }
     let left_alias = &params[0];
     let right_alias = &params[1];
+    if left_alias.eq_ignore_ascii_case(right_alias) {
+        return Err(
+            "join lambda parameters must have distinct aliases (ignoring SQL identifier case)"
+                .into(),
+        );
+    }
 
     let left = rename_relation_alias(left, left_alias)?;
     let right = rename_relation_alias(right, right_alias)?;
@@ -2415,8 +2421,9 @@ fn infer_expr_name(arg: &ast::Expr, lowered: &ir::Expr) -> String {
 
 /// Rename the exposed alias of a relation.
 ///
-/// v0 supports renaming scans directly. Joins/aggregates have multiple internal
-/// aliases and are not renamed as whole relations in this simple pass.
+/// Scans can be renamed directly. Derived inputs get an identity projection:
+/// only its output schema is rebound, leaving internal scopes/expressions intact.
+/// SQL shaping exposes that projection as a subquery with the requested alias.
 fn rename_relation_alias(rel: ir::Relation, new_alias: &str) -> Result<ir::Relation, String> {
     match rel {
         ir::Relation::Scan {
@@ -2439,14 +2446,41 @@ fn rename_relation_alias(rel: ir::Relation, new_alias: &str) -> Result<ir::Relat
                 schema,
             })
         }
-        ir::Relation::Filter { .. }
-        | ir::Relation::Project { .. }
-        | ir::Relation::Join { .. }
-        | ir::Relation::Aggregate { .. }
-        | ir::Relation::Sort { .. }
-        | ir::Relation::Limit { .. }
-        | ir::Relation::Distinct { .. } => {
-            Err("v0 lowering only supports renaming scan relations in join inputs".to_string())
+        input => {
+            let mut names = std::collections::HashSet::new();
+            for field in input.schema() {
+                if !names.insert(field.name.to_ascii_lowercase()) {
+                    return Err(format!(
+                        "join input `{new_alias}` has duplicate output column `{}`; project distinct column names before joining it as a single relation",
+                        field.name
+                    ));
+                }
+            }
+            let columns = input
+                .schema()
+                .iter()
+                .map(|field| ir::NamedExpr {
+                    name: field.name.clone(),
+                    expr: ir::Expr::Column {
+                        relation: field.relation.clone(),
+                        name: field.name.clone(),
+                    },
+                })
+                .collect();
+            let schema = input
+                .schema()
+                .iter()
+                .cloned()
+                .map(|mut field| {
+                    field.relation = new_alias.to_string();
+                    field
+                })
+                .collect();
+            Ok(ir::Relation::Project {
+                input: Box::new(input),
+                columns,
+                schema,
+            })
         }
     }
 }

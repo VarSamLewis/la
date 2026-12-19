@@ -73,6 +73,15 @@ table<Customer>("CUSTOMER")
     customer.CUSTOMER_ID == sale.CUSTOMER_ID)
 ```
 
+Either input can be a filtered, projected/mapped, sorted, limited, distinct, or
+aggregated relation. Each lambda name aliases the **output** of that input;
+its internal aliases remain scoped inside its subquery. Ordered limits select
+their input rows before joining, but the join itself clears output ordering.
+To join a previous join as one input, first project unique output names if its
+columns overlap. Duplicate output names (ignoring SQL identifier case) cannot
+be exposed under a single input alias. The two lambda aliases must also differ
+ignoring SQL identifier case.
+
 The lambda names qualify fields from the left and right inputs. A left join's
 output makes every right-side field nullable, even if its input schema declares
 it non-nullable. Inner joins preserve input nullability. Join predicates accept

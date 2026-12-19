@@ -56,33 +56,8 @@ fn ordering_is_cleared_by_set_operations_and_replaced_by_sort() {
     );
     assert!(!ordering.contains(".score"), "{sql}");
 
-    // Source lowering currently only aliases scan join inputs. Exercise the
-    // general typed IR contract for an ordered/limited join input directly.
-    let source = "type Row = { id: Int }\nlet rows = table<Row>(\"rows\")\nrows |> inner_join(rows, (l, r) -> l.id == r.id) |> select { id = l.id }\n";
-    let mut p = check_source(source, |_| {}).unwrap().plans.remove(0);
-    let ir::Relation::Project { input, .. } = &mut p else {
-        panic!()
-    };
-    let ir::Relation::Join { left, .. } = input.as_mut() else {
-        panic!()
-    };
-    let schema = left.schema().to_vec();
-    let key = ir::SortKey {
-        expr: ir::Expr::Column {
-            relation: schema[0].relation.clone(),
-            name: "id".into(),
-        },
-        direction: ir::SortDirection::Asc,
-    };
-    **left = ir::Relation::Limit {
-        input: Box::new(ir::Relation::Sort {
-            input: left.clone(),
-            keys: vec![key],
-            schema: schema.clone(),
-        }),
-        count: 2,
-        schema,
-    };
+    let source = "type Row = { id: Int }\nlet rows = table<Row>(\"rows\")\nrows |> order_by(.id) |> limit(2) |> inner_join(rows, (l, r) -> l.id == r.id) |> select { id = l.id }\n";
+    let p = check_source(source, |_| {}).unwrap().plans.remove(0);
     la::validate::validate_plan(&p).unwrap();
     let sql = emit_sql(&p).unwrap();
     let outer = sql.rsplit_once("\n) ").unwrap().1;

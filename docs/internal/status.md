@@ -5,8 +5,12 @@ current implementation is **v0.0.1** and targets DuckDB SQL.
 
 ## What works today
 
-- Strict source formatting checks, `--` line comments, and `/* ... */` block
-  comments.
+- Explicit `la fmt` / `la fmt --check`, independent of source validity;
+  `--`/`//` line comments and non-nested `/* ... */` block comments.
+- Double-quoted strings with quote/backslash, newline/carriage-return/tab, and
+  Unicode scalar escapes; case-sensitive La names and case-insensitive SQL
+  output collision checks. Projections require named outputs, while operator
+  aliases remain supported without warnings.
 - Record schemas with `Int`, `Decimal`, `Float`, `Bool`, and `String` fields;
   scalar nullability annotations use `?` and `null` equality checks lower to
   SQL `IS NULL` / `IS NOT NULL`.

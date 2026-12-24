@@ -581,6 +581,13 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
                 }
             }
             ir::Literal::Enum { variant, .. } => format!("'{}'", variant.replace('\'', "''")),
+            ir::Literal::String(s) if s.contains('\0') => format!(
+                "({})",
+                s.split('\0')
+                    .map(|part| format!("'{}'", part.replace('\'', "''")))
+                    .collect::<Vec<_>>()
+                    .join(" || chr(0) || ")
+            ),
             ir::Literal::String(s) => format!("'{}'", s.replace('\'', "''")),
         }),
         ir::Expr::Call { function, args } => {
@@ -788,7 +795,7 @@ let sales = table<Sale>("SALES")
 
 sales
 |> filter(.AMOUNT > 10)
-|> select(.SALE_ID, .AMOUNT)
+|> select { SALE_ID = .SALE_ID, AMOUNT = .AMOUNT }
 |> order_by(desc(.AMOUNT))
 |> limit(5)
 "#;
@@ -823,7 +830,7 @@ let sales = table<Sale>("SALES")
 
 customers
 |> inner_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
-|> select(c.NAME, s.AMOUNT)
+|> select { NAME = c.NAME, AMOUNT = s.AMOUNT }
 "#;
         let ast = parse_file(input).expect("parse");
         let plans = lower_file(&ast).expect("lower");
@@ -869,7 +876,7 @@ let sales = table<Sale>("SALES")
 
 sales
 |> filter(not (.AMOUNT > 100))
-|> select(.CUSTOMER_ID)
+|> select { CUSTOMER_ID = .CUSTOMER_ID }
 |> distinct
 
 sales

@@ -17,8 +17,8 @@ let amounts = table<AmountOnly>("SALES")
 
 detailed_sales
     |> positive_amount
-    |> select(.SALE_ID, .CUSTOMER_ID, .AMOUNT)
+    |> select { SALE_ID = .SALE_ID, CUSTOMER_ID = .CUSTOMER_ID, AMOUNT = .AMOUNT }
 
 amounts
     |> positive_amount
-    |> select(.AMOUNT)
+    |> select { AMOUNT = .AMOUNT }

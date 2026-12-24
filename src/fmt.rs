@@ -1,43 +1,168 @@
-//! Formatting checks for La source files.
+//! Conservative, comment-preserving source formatting, separate from validation.
 //!
-//! La is stricter than SQL about formatting to keep code readable and
-//! consistent. These checks run in `la parse` (backend-independent).
+//! Compact inline layouts are retained. Multiline delimiter nesting uses four
+//! spaces; trivia is normalized and pipeline aliases use canonical spellings.
 
-/// Check formatting/style rules for a La source file.
-///
-/// Returns `Ok(())` if formatting is acceptable, otherwise an error describing
-/// the first violation found.
+use std::collections::HashSet;
+
+use crate::{
+    ast,
+    source::{self, Kind},
+};
+
+pub fn format_source(source: &str) -> Result<String, String> {
+    let file = crate::parse_file(source)?;
+    // User functions may shadow pipeline built-ins. Never rename either side
+    // of an alias pair when doing so could change function resolution.
+    let mut declared = HashSet::new();
+    for item in &file.items {
+        match item {
+            ast::Item::Function(function) => {
+                declared.insert(function.name.as_str());
+                declared.extend(function.params.iter().map(|param| param.name.as_str()));
+                collect_lambda_names(&function.body, &mut declared);
+            }
+            ast::Item::Let(binding) => {
+                declared.insert(binding.name.as_str());
+                collect_lambda_names(&binding.value, &mut declared);
+            }
+            ast::Item::Expr(expr) => collect_lambda_names(expr, &mut declared),
+            _ => {}
+        }
+    }
+    let mut output = String::new();
+    let mut depth = 0usize;
+    let mut whitespace = "";
+    let mut pipeline_name = false;
+    for token in source::tokens(source)? {
+        if token.kind == Kind::Space {
+            whitespace = token.text;
+            continue;
+        }
+        if matches!(token.text, ")" | "}" | "]") && token.kind == Kind::Symbol {
+            depth = depth.saturating_sub(1);
+        }
+        let newlines = whitespace.bytes().filter(|byte| *byte == b'\n').count();
+        if newlines > 0 && !output.is_empty() {
+            if !output.ends_with('\n') {
+                output.push('\n');
+            }
+            if newlines > 1 && !output.ends_with("\n\n") {
+                output.push('\n');
+            }
+        } else if !whitespace.is_empty() && !output.is_empty() && !output.ends_with('\n') {
+            output.push(' ');
+        }
+        if output.is_empty() || output.ends_with('\n') {
+            output.push_str(&"    ".repeat(depth));
+        }
+        let mut text = token.text;
+        if pipeline_name && token.kind == Kind::Word {
+            let canonical = match text {
+                "where" | "having" => "filter",
+                "project" => "select",
+                "join" => "inner_join",
+                "sort" => "order_by",
+                _ => text,
+            };
+            if !declared.contains(text) && !declared.contains(canonical) {
+                text = canonical;
+            }
+        }
+        output.push_str(text);
+        if token.kind != Kind::Comment {
+            pipeline_name = token.text == "|>";
+        }
+        if matches!(token.text, "(" | "{" | "[") && token.kind == Kind::Symbol {
+            depth += 1;
+        }
+        whitespace = "";
+    }
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    // Refuse to write if formatting ever produces invalid syntax.
+    crate::parse_file(&output)?;
+    Ok(output)
+}
+
+fn collect_lambda_names<'a>(expr: &'a ast::Expr, names: &mut HashSet<&'a str>) {
+    use ast::Expr;
+    match expr {
+        Expr::Lambda { params, body } => {
+            names.extend(params.iter().map(String::as_str));
+            collect_lambda_names(body, names);
+        }
+        Expr::Pipeline { head, steps } => {
+            collect_lambda_names(head, names);
+            for step in steps {
+                for arg in &step.args {
+                    collect_lambda_names(arg, names);
+                }
+            }
+        }
+        Expr::Call { args, .. } => {
+            for arg in args {
+                collect_lambda_names(arg, names);
+            }
+        }
+        Expr::Unary { expr, .. } => collect_lambda_names(expr, names),
+        Expr::Binary { left, right, .. } => {
+            collect_lambda_names(left, names);
+            collect_lambda_names(right, names);
+        }
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            for expr in [condition, then_branch, else_branch] {
+                collect_lambda_names(expr, names);
+            }
+        }
+        Expr::Match { subject, arms } => {
+            collect_lambda_names(subject, names);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_lambda_names(guard, names);
+                }
+                collect_lambda_names(&arm.value, names);
+            }
+        }
+        Expr::Constructor { fields, .. } => {
+            for (_, expr) in fields {
+                collect_lambda_names(expr, names);
+            }
+        }
+        Expr::AggregateBody { fields } => {
+            for field in fields {
+                collect_lambda_names(&field.expr, names);
+            }
+        }
+        Expr::FunctionInline { body, checks } => {
+            collect_lambda_names(body, names);
+            for (expr, _) in checks {
+                collect_lambda_names(expr, names);
+            }
+        }
+        Expr::Ident(_)
+        | Expr::String(_)
+        | Expr::Int(_)
+        | Expr::Decimal(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Null
+        | Expr::ColumnRef(_)
+        | Expr::QualifiedColumn { .. }
+        | Expr::Table { .. } => {}
+    }
+}
+
+/// Explicit style check, used only by `la fmt --check` (not normal compilation).
 pub fn check_format(source: &str) -> Result<(), String> {
-    for (idx, line) in source.lines().enumerate() {
-        let line_no = idx + 1;
-
-        // Disallow tab characters - La uses spaces for indentation.
-        if line.contains('\t') {
-            return Err(format!(
-                "line {line_no}: tabs are not allowed; use 4 spaces for indentation"
-            ));
-        }
-
-        // Disallow trailing whitespace (except empty line is fine).
-        if line.ends_with(' ') || line.ends_with('\t') {
-            return Err(format!(
-                "line {line_no}: trailing whitespace is not allowed"
-            ));
-        }
-
-        // Enforce 4-space indentation increments for leading spaces.
-        let leading_spaces = line.chars().take_while(|c| *c == ' ').count();
-        if !line.trim().is_empty() && leading_spaces % 4 != 0 {
-            return Err(format!(
-                "line {line_no}: indentation must be a multiple of 4 spaces (found {leading_spaces})"
-            ));
-        }
+    if format_source(source)? == source {
+        Ok(())
+    } else {
+        Err("source is not formatted; run `la fmt <file.la>`".into())
     }
-
-    // Require file to end with a newline for clean diffs/tooling.
-    if !source.is_empty() && !source.ends_with('\n') {
-        return Err("file must end with a newline".to_string());
-    }
-
-    Ok(())
 }

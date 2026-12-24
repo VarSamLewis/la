@@ -19,7 +19,7 @@ pub mod backend;
 pub mod check;
 /// Diagnostic/error types.
 pub mod error;
-/// Formatting checks.
+/// Source formatting and explicit style checks.
 pub mod fmt;
 /// Typed relational intermediate representation.
 pub mod ir;
@@ -33,8 +33,11 @@ pub mod parser;
 pub mod physical;
 /// Interactive command-line REPL.
 pub mod repl;
+mod source;
 /// SQL code generation.
 pub mod sql;
+/// Source string decoding.
+pub mod strings;
 /// Shared scalar typing and built-in signatures.
 pub mod typing;
 /// Type and shape validation.

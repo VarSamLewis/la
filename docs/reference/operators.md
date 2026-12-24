@@ -4,6 +4,25 @@ La pipelines use `|>` to apply relational transformations in sequence. The
 compiler checks column references against the current input schema and emits a
 SQL query plan for DuckDB.
 
+## Canonical spellings and aliases
+
+| Recommended form | Accepted aliases |
+| --- | --- |
+| `filter(predicate)` | `where`, `having` |
+| `select { name = expression }` | `project { name = expression }` |
+| `inner_join(right, (l, r) -> predicate)` | `join` |
+| `left_join(right, (l, r) -> predicate)` | — |
+| `order_by(keys...)` | `sort` |
+
+Aliases remain supported without warnings or deprecation. Documentation uses the
+recommended spellings; `la fmt` canonicalizes pipeline aliases unless user-defined
+functions could change their resolution. `having` is just a filter at its
+pipeline position, not a special placement directive for SQL HAVING. To filter
+aggregate results, put `filter` after `aggregate`.
+
+`map(row -> { ... })` is retained as a distinct row-lambda projection form; it
+does not need a separate relational meaning from `select`.
+
 ## Table sources and bindings
 
 Use `table<Type>("TABLE_NAME")` to associate a declared record schema with a
@@ -59,8 +78,10 @@ results where applicable. SQL three-valued logic applies to nullable values.
 ```
 
 Projection output consists of the fields listed in its body; it does not
-implicitly retain omitted columns. Positional `select(expr, ...)` / `project`
-forms are also supported where accepted by the current lowering rules.
+implicitly retain omitted columns. Outputs must be named: use
+`select { value = 1 }`, not `select(1)`. Positional `select(...)` and `project(...)`
+are rejected with a named-projection suggestion. The `project` alias still works
+with a named body.
 
 ## Joins
 

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::{ast, backend::Backend, fmt, lower, parse_file, validate};
+use crate::{ast, backend::Backend, lower, parse_file, validate};
 
 /// Pending input. Only a final semicolon outside strings/comments submits it.
 #[derive(Default)]
@@ -33,8 +33,7 @@ impl InputBuffer {
     }
 }
 
-// Match the parser's lexical rules: double-quoted strings without escapes,
-// -- line comments, and non-nested /* block comments */.
+// Match the parser's lexical rules, including escaped quotes in strings.
 fn final_semicolon(source: &str) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut index = 0;
@@ -44,9 +43,12 @@ fn final_semicolon(source: &str) -> Option<usize> {
             b'"' => {
                 index += 1;
                 while index < bytes.len() && bytes[index] != b'"' {
+                    if bytes[index] == b'\\' {
+                        index += 1;
+                    }
                     index += 1;
                 }
-                if index == bytes.len() {
+                if index >= bytes.len() {
                     return None;
                 }
                 last = Some(index);
@@ -66,6 +68,11 @@ fn final_semicolon(source: &str) -> Option<usize> {
                     return None;
                 }
                 index += 2;
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
             }
             _ => {
                 let character = source[index..]
@@ -101,7 +108,6 @@ impl<B: Backend> Session<B> {
     /// queries, and commit declaration state only after all stages succeed.
     /// Database effects are not rolled back if a later query fails.
     pub fn submit(&mut self, source: &str) -> Result<Vec<String>, String> {
-        fmt::check_format(source).map_err(|err| format!("[format] {err}"))?;
         let submitted = parse_file(source).map_err(|err| format!("[syntax] {err}"))?;
         let mut file = ast::File {
             items: self.declarations.clone(),
@@ -273,10 +279,15 @@ mod tests {
             InputBuffer::default().push_line("query;\u{a0}"),
             Some("query\n".to_string())
         );
-        // La strings do not have backslash escapes.
+        // Escaped quotes do not end strings or expose semicolon terminators.
         assert!(
             InputBuffer::default()
                 .push_line("\"backslash\\\";")
+                .is_none()
+        );
+        assert!(
+            InputBuffer::default()
+                .push_line(r#""escaped \"; inside"; // comment ;"#)
                 .is_some()
         );
     }
@@ -349,6 +360,19 @@ mod tests {
         assert_eq!(session.submit("rows\nrows |> limit(1)\n").unwrap().len(), 2);
         assert_eq!(backend.queries.borrow().len(), 4);
         assert_eq!(session.declarations.len(), 3);
+    }
+
+    #[test]
+    fn submissions_accept_relaxed_style_and_escaped_strings() {
+        let backend = Rc::new(MockBackend::default());
+        let mut session = Session::new(backend.clone());
+        session.submit("\ttype Row = {\n id: Int\n}").unwrap();
+        session
+            .submit(r#"table<Row>("rows") |> project { value = "a\";\n\t\\😀" }"#)
+            .unwrap();
+        let queries = backend.queries.borrow();
+        assert_eq!(queries.len(), 1);
+        assert!(queries[0].contains("a\";\n\t\\😀"), "{}", queries[0]);
     }
 
     #[test]

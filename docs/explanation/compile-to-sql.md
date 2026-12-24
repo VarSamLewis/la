@@ -9,7 +9,7 @@ For example, the tutorial's query:
 
 ```la
 table<Customer>("CUSTOMER")
-    |> select(1)
+    |> select { value = 1 }
     |> limit(1)
 ```
 

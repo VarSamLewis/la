@@ -4,13 +4,12 @@
 //! `la parse`. It can run in CI without DuckDB.
 //!
 //! Stages:
-//! 1. Formatting/style checks - enforce strict, consistent La formatting.
-//! 2. Syntax parsing - parse `.la` source into an AST.
-//! 3. Name/schema resolution - resolve types, bindings, columns, and build a
+//! 1. Syntax parsing - parse `.la` source into an AST.
+//! 2. Name/schema resolution - resolve types, bindings, columns, and build a
 //!    typed relational plan.
-//! 4. Type/shape checks - validate expression types and relational operator shapes.
+//! 3. Type/shape checks - validate expression types and relational operator shapes.
 
-use crate::{ast, fmt, ir, lower, parse_file, validate};
+use crate::{ast, ir, lower, parse_file, validate};
 
 /// Status of a check step.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,20 +49,7 @@ where
     F: FnMut(CheckEvent),
 {
     log::debug!("checking La source ({} bytes)", source.len());
-    // Stage 1: formatting/style checks.
-    report(step("format", "Formatting checks", StepStatus::Running));
-    if let Err(err) = fmt::check_format(source) {
-        report(step(
-            "format",
-            "Formatting checks",
-            StepStatus::Failed(err.clone()),
-        ));
-        return Err(format!("[format] {err}"));
-    }
-    log::debug!("source formatting is valid");
-    report(step("format", "Formatting checks", StepStatus::Ok));
-
-    // Stage 2: syntax parsing.
+    // Stage 1: syntax parsing.
     report(step("syntax", "Syntax parsing", StepStatus::Running));
     let ast = match parse_file(source) {
         Ok(ast) => {
@@ -81,7 +67,7 @@ where
         }
     };
 
-    // Stage 3: name/schema resolution (lowering builds typed plans).
+    // Stage 2: name/schema resolution (lowering builds typed plans).
     report(step(
         "resolve",
         "Name/schema resolution",
@@ -107,7 +93,7 @@ where
         }
     };
 
-    // Stage 4: type/shape checks on resolved plans.
+    // Stage 3: type/shape checks on resolved plans.
     report(step("typecheck", "Type/shape checks", StepStatus::Running));
     for (idx, plan) in plans.iter().enumerate() {
         if let Err(err) = validate::validate_plan(plan) {

@@ -17,6 +17,6 @@ let sales = table<Sale>("SALES")
 -- Keep the largest sale first.
 customers
     |> inner_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
-    |> select(c.NAME, s.SALE_ID, s.AMOUNT)
+    |> select { NAME = c.NAME, SALE_ID = s.SALE_ID, AMOUNT = s.AMOUNT }
     |> order_by(desc(.AMOUNT))
     |> limit(6)

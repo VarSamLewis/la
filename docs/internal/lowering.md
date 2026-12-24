@@ -43,7 +43,7 @@ field paths under a native `STRUCT` column. The default remains flattened.
 | `filter(pred)` / `where(pred)` | `WHERE pred` | Implemented |
 | `left_join(right, (l, r) -> pred)` | `LEFT JOIN right ON pred` | Implemented |
 | `inner_join(right, (l, r) -> pred)` | `INNER JOIN right ON pred` | Implemented |
-| `select(...)` / `project(...)` | `SELECT expression [AS name]` | Implemented |
+| `select { name = expression }` / `project { ... }` | `SELECT expression AS name` | Implemented; named outputs required |
 | `group_by(keys)` + `aggregate { ... }` | `SELECT keys, aggregates ... GROUP BY keys` | Implemented |
 | `filter` after aggregation | `HAVING` or a subquery `WHERE` | Implemented |
 | `order_by(...)` / `sort(...)` | `ORDER BY` | Implemented |

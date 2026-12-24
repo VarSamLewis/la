@@ -9,5 +9,5 @@ let customers = table<Customer>("CUSTOMER")
 
 customers
     |> filter(.CUSTOMER_ID >= 3)
-    |> select(.CUSTOMER_ID, .NAME)
+    |> select { CUSTOMER_ID = .CUSTOMER_ID, NAME = .NAME }
     |> order_by(asc(.CUSTOMER_ID))

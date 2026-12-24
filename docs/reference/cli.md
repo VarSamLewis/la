@@ -8,6 +8,7 @@ execute the resulting query. The current backend is DuckDB.
 | Command | Purpose | Database needed |
 | --- | --- | --- |
 | `la parse <file.la>` | Parse and validate source without a database | No |
+| `la fmt [--check] <file.la>` | Format source, or check style without writing | No |
 | `la compile <file.la> <db>` | Validate against catalog and emit SQL | Yes |
 | `la run <file.la> [db]` | Validate, compile, and execute | Optional; defaults to `:memory:` |
 | `la repl [--db <db>]` | Start a stateful interactive query session | Optional; defaults to `:memory:` |
@@ -21,10 +22,24 @@ binary. A bare `la file.la` is shorthand for `la parse file.la`.
 la parse [--show] <file.la>
 ```
 
-Runs formatting, parsing, name/schema resolution, and type/shape checks. It does
+Runs parsing, name/schema resolution, and type/shape checks. It does
 not open a database or verify that a declared table exists. `--show` includes
 additional parsed representation details. A valid file exits successfully;
 validation errors are printed with the failing stage and a nonzero exit status.
+Formatting style does not affect source validity; use `la fmt --check` separately.
+
+## `la fmt`
+
+```sh
+la fmt <file.la>
+la fmt --check <file.la>
+```
+
+Formats a UTF-8 source file in place. `--check` leaves it unchanged and exits 1
+if formatting would change it (or if syntax is invalid); already formatted files
+exit 0. Invalid syntax is never written back. No database or semantic validation
+is needed, and aliases remain accepted during ordinary compilation.
+See [source formatting](syntax.md#formatting) for the exact formatting policy.
 
 ## `la compile`
 
@@ -80,8 +95,7 @@ use one terminator for the entire submission, not between its declarations.
 
 **Do not type or paste the `la>` or `...` prompts.** They are displayed by the
 REPL, not part of La source. The examples below contain only text to enter.
-Start top-level declarations without leading spaces; indent continuation lines
-in multiples of four spaces.
+Indentation is stylistic, not a validity requirement.
 
 For a database containing `CUSTOMER`, start a fresh session and enter:
 
@@ -114,14 +128,12 @@ and `--verbose` behave as for `run`. SQL artifacts are not written by the REPL.
 Errors return to the prompt without committing declarations from the failed
 submission. This does not roll back database effects of earlier queries in a
 multi-query submission. Ctrl-C clears pending input; Ctrl-D exits and discards
-incomplete input. Within La source, the existing formatting and lexical rules
-still apply, including 4-space indentation increments and strings without
-backslash escapes.
+incomplete input. Source strings support the [documented escapes](syntax.md#strings);
+escaped quotes and semicolons inside strings do not submit input.
 
 If you accidentally paste a prompt or unwanted leading spaces, press Ctrl-C
 to clear any pending input, then enter the source again without the prompts.
-An indentation error means the source contains leading spaces that are not a
-multiple of four. A duplicate-declaration error means that name is already
+A duplicate-declaration error means that name is already
 defined in the session; reuse it rather than declaring it again, or exit and
 start a fresh session.
 
@@ -129,14 +141,13 @@ start a fresh session.
 
 The tool reports progress through applicable stages:
 
-1. Formatting checks.
-2. Syntax parsing.
-3. Name and schema resolution.
-4. Type and pipeline-shape checks.
-5. DuckDB catalog checks (`compile` and `run`).
-6. Backend semantic-contract checks (`compile` and `run`).
-7. SQL emission.
-8. SQL execution (`run` only).
+1. Syntax parsing.
+2. Name and schema resolution.
+3. Type and pipeline-shape checks.
+4. DuckDB catalog checks (`compile` and `run`).
+5. Backend semantic-contract checks (`compile` and `run`).
+6. SQL emission.
+7. SQL execution (`run` only).
 
 `parse` is backend-independent. `compile`, `run`, and `repl` currently require DuckDB.
 

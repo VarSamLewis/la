@@ -1396,18 +1396,14 @@ fn lower_filter(
     })
 }
 
-/// Lower a `select(...)` / `project(...)` step.
-///
-/// Supports:
-/// - `select(.COL, .OTHER)`
-/// - `select { OUT = expr, ... }` (aggregate-body-like syntax)
+/// Lower a named `select { OUT = expr, ... }` (or its `project` alias).
 fn lower_select(
     input: ir::Relation,
     step: &ast::PipelineStep,
     variants: &HashMap<String, VariantInfo>,
 ) -> Result<ir::Relation, String> {
     if step.args.is_empty() {
-        return Err("select expects at least one argument".to_string());
+        return Err("projection outputs must be named; use `select { name = expression }`".into());
     }
     let scope = input.schema().to_vec();
 
@@ -1441,29 +1437,7 @@ fn lower_select(
         }
     }
 
-    // Positional form: select(.COL, expr, ...)
-    let mut columns = Vec::new();
-    let mut schema = Vec::new();
-    for arg in &step.args {
-        let expr = lower_scalar_expr(arg, &scope, variants)?;
-        let name = infer_expr_name(arg, &expr);
-        let ty = infer_expr_type(&expr, &scope)?;
-        schema.push(ir::Field {
-            relation: "sel".to_string(),
-            name: name.clone(),
-            ty,
-        });
-        columns.push(ir::NamedExpr { name, expr });
-    }
-    ensure_unique_names(
-        columns.iter().map(|column| column.name.as_str()),
-        "select output",
-    )?;
-    Ok(ir::Relation::Project {
-        input: Box::new(input),
-        columns,
-        schema,
-    })
+    Err("projection outputs must be named; use `select { name = expression }` or `map(row -> { name = row.field })`".into())
 }
 
 /// Lower an `order_by(...)` / `sort(...)` step.
@@ -2400,8 +2374,10 @@ fn resolve_unqualified_column(name: &str, scope: &[ir::Field]) -> Result<ir::Exp
 fn ensure_unique_names<'a>(names: impl Iterator<Item = &'a str>, kind: &str) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for name in names {
-        if !seen.insert(name) {
-            return Err(format!("duplicate {kind} name `{name}`"));
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(format!(
+                "duplicate {kind} name `{name}` (SQL output names must be distinct ignoring case)"
+            ));
         }
     }
     Ok(())
@@ -2531,7 +2507,7 @@ let sales = table<Sale>("SALES")
 
 sales
 |> filter(.AMOUNT > 10)
-|> select(.SALE_ID, .AMOUNT)
+|> select { SALE_ID = .SALE_ID, AMOUNT = .AMOUNT }
 |> order_by(desc(.AMOUNT))
 |> limit(5)
 "#;

@@ -21,6 +21,14 @@ fn help_is_available_without_a_source_file() {
     assert!(stdout.contains("la [--verbose] parse [--show] <file.la>"));
     assert!(stdout.contains("-V, --version"));
     assert!(stdout.contains("--verbose"));
+    assert!(stdout.contains("fmt [--check]"));
+    assert!(
+        la().args(["fmt", "--help"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }
 
 #[test]
@@ -45,6 +53,53 @@ fn invalid_arguments_return_usage_error() {
     let output = la().arg("--unknown").output().expect("run la");
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
+}
+
+#[test]
+fn formatter_checks_without_writing_and_parse_accepts_noncanonical_style() {
+    let path = std::env::temp_dir().join(format!("la-format-{}.la", std::process::id()));
+    let source = "type Row = {\n\tid: Int\n}\ntable<Row>(\"rows\") |> project { value = .id }  ";
+    std::fs::write(&path, source).unwrap();
+    let parsed = la().arg("parse").arg(&path).output().unwrap();
+    assert!(
+        parsed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&parsed.stderr)
+    );
+    let check = la().args(["fmt", "--check"]).arg(&path).output().unwrap();
+    assert_eq!(check.status.code(), Some(1));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    let formatted = la().arg("fmt").arg(&path).output().unwrap();
+    assert!(
+        formatted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&formatted.stderr)
+    );
+    let expected = la::fmt::format_source(source).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    assert!(
+        la().args(["fmt", "--check"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let invalid = "type Row = { id: Int }\ntable<Row>(\"bad\\q\")";
+    std::fs::write(&path, invalid).unwrap();
+    assert_eq!(
+        la().arg("fmt").arg(&path).output().unwrap().status.code(),
+        Some(1)
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    std::fs::remove_file(path).unwrap();
+    for args in [
+        ["parse", "--check", "examples/v0.la"],
+        ["fmt", "--db", "db"],
+        ["fmt", "--native-adts", "examples/v0.la"],
+    ] {
+        assert_eq!(la().args(args).output().unwrap().status.code(), Some(2));
+    }
 }
 
 #[cfg(feature = "duckdb-backend")]

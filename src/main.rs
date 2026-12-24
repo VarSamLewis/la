@@ -2,6 +2,7 @@
 //
 // Supported commands:
 //   la parse [--show] <file.la>             Validate a La file; print AST with --show
+//   la fmt [--check] <file.la>              Format source or check style without writing
 //   la compile [--db <db>] <file.la>         Check, catalog-check, and emit SQL
 //   la run <file.la> [db.duckdb]             Compile and execute against DuckDB (default: :memory:)
 //   la repl [--db <db>]                     Start an interactive query session
@@ -35,6 +36,13 @@ impl log::Log for CliLogger {
 fn main() {
     // Collect command-line arguments, skipping argv[0] (the program name).
     let args: Vec<String> = env::args().skip(1).collect();
+
+    if args.len() == 2 && args[0] == "fmt" && matches!(args[1].as_str(), "--help" | "-h") {
+        println!(
+            "usage: la fmt [--check] <file.la>\n\nFormat source in place; --check checks without writing."
+        );
+        return;
+    }
 
     if args.first().is_some_and(|arg| arg == "repl") {
         let rest = &args[1..];
@@ -114,6 +122,22 @@ fn main() {
     };
 
     match parsed.command.as_str() {
+        "fmt" => {
+            let result = if parsed.check_format {
+                la::fmt::check_format(&source)
+            } else {
+                la::fmt::format_source(&source).and_then(|formatted| {
+                    if formatted != source {
+                        fs::write(&parsed.path, formatted).map_err(|error| error.to_string())?;
+                    }
+                    Ok(())
+                })
+            };
+            if let Err(error) = result {
+                eprintln!("{}: {error}", parsed.path);
+                process::exit(1);
+            }
+        }
         "parse" => cmd_parse(&parsed.path, &source, parsed.show_ast),
         "compile" => cmd_compile(
             &parsed.path,
@@ -152,6 +176,7 @@ fn print_usage() {
     println!();
     println!("usage:");
     println!("  la [--verbose] parse [--show] <file.la>");
+    println!("  la [--verbose] fmt [--check] <file.la>");
     println!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
     println!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
     println!("  la [--verbose] repl [--native-adts] [--db <db.duckdb>]");
@@ -161,12 +186,14 @@ fn print_usage() {
     println!("  -V, --version    Print the La version");
     println!("      --native-adts Use native DuckDB STRUCT columns (requires matching catalog)");
     println!("      --verbose    Enable debug-level diagnostic logs");
+    println!("      --check      Check formatting without writing (fmt only)");
 }
 
 /// Print command usage to stderr for argument errors.
 fn print_usage_to_stderr() {
     eprintln!("usage:");
     eprintln!("  la [--verbose] parse [--show] <file.la>");
+    eprintln!("  la [--verbose] fmt [--check] <file.la>");
     eprintln!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
     eprintln!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
     eprintln!("  la [--verbose] repl [--native-adts] [--db <db.duckdb>]");
@@ -177,6 +204,7 @@ struct Args {
     command: String,
     path: String,
     show_ast: bool,
+    check_format: bool,
     db: Option<String>,
     native_adts: bool,
     verbose: bool,
@@ -200,6 +228,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             command: "parse".to_string(),
             path: args[0].clone(),
             show_ast: false,
+            check_format: false,
             db: None,
             native_adts: false,
             verbose,
@@ -207,10 +236,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
 
     let command = args[0].clone();
-    if !matches!(command.as_str(), "parse" | "compile" | "run" | "repl") {
+    if !matches!(
+        command.as_str(),
+        "parse" | "compile" | "run" | "repl" | "fmt"
+    ) {
         return Err(format!("unknown command: {command}"));
     }
     let mut show_ast = false;
+    let mut check_format = false;
     let mut db = None;
     let mut native_adts = false;
     let mut path: Option<String> = None;
@@ -218,6 +251,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--check" => {
+                check_format = true;
+                i += 1;
+            }
             "--show" => {
                 show_ast = true;
                 i += 1;
@@ -261,6 +298,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     };
 
     // Validate flag/command combinations.
+    if check_format && command != "fmt" {
+        return Err("--check is only supported by `la fmt`".into());
+    }
     if show_ast && command != "parse" {
         return Err("--show is only supported by `la parse`".to_string());
     }
@@ -269,10 +309,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--native-adts is only supported by `la compile`, `la run`, and `la repl`".to_string(),
         );
     }
-    if db.is_some() && command == "parse" {
-        return Err(
-            "--db is not supported by `la parse` (parse is backend-independent)".to_string(),
-        );
+    if db.is_some() && (command == "parse" || command == "fmt") {
+        return Err(format!(
+            "--db is not supported by `la {command}` (backend-independent)"
+        ));
     }
     if command == "compile" && db.is_none() {
         return Err(
@@ -285,6 +325,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         command,
         path,
         show_ast,
+        check_format,
         db,
         native_adts,
         verbose,

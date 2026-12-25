@@ -55,6 +55,113 @@ fn aliases_and_explicit_decimal_shapes_are_resolved() {
 }
 
 #[test]
+fn top_level_parameters_resolve_before_or_after_the_query() {
+    let declaration = "param minimum: Decimal";
+    let query =
+        "type Row = { amount: Decimal }\ntable<Row>(\"rows\") |> filter(.amount >= minimum)";
+    let before = check_source_quiet(&format!("{declaration}\n{query}")).unwrap();
+    let after = check_source_quiet(&format!("{query}\n{declaration}")).unwrap();
+    assert_eq!(before.parameters, after.parameters);
+    assert_eq!(queries(&before), queries(&after));
+
+    for source in [
+        "fn invalid() -> Int = param value: Int",
+        "type Row = { n: Int }\ntable<Row>(\"rows\") |> param value: Int",
+    ] {
+        assert!(check_source_quiet(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn integer_looking_decimal_inputs_keep_the_declared_decimal_type() {
+    let result = checked("param minimum: Decimal", "|> filter(.amount >= minimum)");
+    let q = queries(&result);
+    for value in ["10", "10.0", "10.00", "+10", "-10"] {
+        let bindings =
+            Bindings::parse(&result.parameters, &q, &supplied(&[("minimum", value)])).unwrap();
+        assert!(matches!(bindings.get("minimum"), Some(Value::Decimal(text)) if text == value));
+    }
+    assert_eq!(q[0].parameters[0].ty, la::ir::Type::Decimal);
+    assert_eq!(q[0].parameters[0].decimal, Some((38, 18)));
+}
+
+#[test]
+fn numeric_bindings_do_not_implicitly_coerce_strings_or_approximate_values() {
+    let result = checked(
+        "param amount: Decimal(5,2)",
+        "|> select { amount = amount }",
+    );
+    let q = queries(&result);
+    for value in [r#""10""#, "10f", "1e1", "true"] {
+        assert!(
+            Bindings::parse(&result.parameters, &q, &supplied(&[("amount", value)])).is_err(),
+            "{value}"
+        );
+    }
+    for value in [Value::String("10".into()), Value::Float(10.0)] {
+        assert!(Bindings::from_values(&result.parameters, &q, [("amount".into(), value)]).is_err());
+    }
+}
+
+#[test]
+fn decimal_scale_zero_and_all_fractional_shapes_enforce_exact_boundaries() {
+    for (ty, accepted, rejected) in [
+        (
+            "Decimal(3,0)",
+            vec!["999", "-999", "10.000", "0"],
+            vec!["1000", "-1000", "0.001"],
+        ),
+        (
+            "Decimal(3,3)",
+            vec!["0", "0.999", "-0.999", "0.1000"],
+            vec!["1", "-1", "0.0001"],
+        ),
+    ] {
+        let result = checked(
+            &format!("param amount: {ty}"),
+            "|> select { amount = amount }",
+        );
+        let q = queries(&result);
+        for value in accepted {
+            assert!(
+                Bindings::parse(&result.parameters, &q, &supplied(&[("amount", value)])).is_ok(),
+                "{ty}: {value}"
+            );
+        }
+        for value in rejected {
+            assert!(
+                Bindings::parse(&result.parameters, &q, &supplied(&[("amount", value)])).is_err(),
+                "{ty}: {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nullable_string_bindings_distinguish_null_text_and_empty_text() {
+    let result = checked("param text: String?", "|> select { text = text }");
+    let q = queries(&result);
+    for (input, expected) in [
+        ("null", Value::Null),
+        (r#""null""#, Value::String("null".into())),
+        (r#""""#, Value::String(String::new())),
+    ] {
+        let bindings =
+            Bindings::parse(&result.parameters, &q, &supplied(&[("text", input)])).unwrap();
+        assert!(bindings.get("text") == Some(&expected), "{input}");
+    }
+    let decimal = checked("param amount: Decimal?", "|> select { amount = amount }");
+    assert!(
+        Bindings::from_values(
+            &decimal.parameters,
+            &queries(&decimal),
+            [("amount".into(), Value::Decimal("null".into()))],
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn invalid_declarations_and_non_value_positions_are_rejected() {
     for source in [
         "param x: Int\nparam x: Int",
@@ -427,6 +534,46 @@ mod execution {
             output.contains("two") && !output.contains("one"),
             "{output}"
         );
+    }
+
+    #[test]
+    fn decimal_filter_results_are_identical_for_integer_and_decimal_spellings() {
+        let backend = backend();
+        let result = checked("param minimum: Decimal", "|> filter(.amount >= minimum)");
+        let q = queries(&result);
+        let mut outputs = Vec::new();
+        for value in ["150", "150.0", "150.00"] {
+            let bindings =
+                Bindings::parse(&result.parameters, &q, &supplied(&[("minimum", value)])).unwrap();
+            outputs.push(backend.run_query(&q[0], &bindings).unwrap());
+        }
+        assert!(outputs[0].contains("two") && !outputs[0].contains("one"));
+        assert!(outputs.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
+    fn int_parameter_comparison_with_decimal_column_preserves_exact_promotion() {
+        let backend = backend();
+        let result = checked("param minimum: Int", "|> filter(.amount >= minimum)");
+        backend.check_contracts(&result.plans).unwrap();
+        let q = queries(&result);
+        assert_eq!(q[0].parameters[0].ty, la::ir::Type::Int);
+        for (value, expected_names) in [
+            ("100", vec!["one", "two"]),
+            ("101", vec!["two"]),
+            ("201", vec![]),
+        ] {
+            let bindings =
+                Bindings::parse(&result.parameters, &q, &supplied(&[("minimum", value)])).unwrap();
+            let output = backend.run_query(&q[0], &bindings).unwrap();
+            for name in ["one", "two"] {
+                assert_eq!(
+                    output.contains(name),
+                    expected_names.contains(&name),
+                    "{value}: {output}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -15,12 +15,12 @@ let sales = table<Sale>("SALES")
 
 /* Customer predicate uses an integer threshold and excludes a named customer. */
 customers
-    |> filter(.CUSTOMER_ID >= 2 and .NAME != "No Sales")
-    |> select(.CUSTOMER_ID, .NAME)
-    |> order_by(asc(.CUSTOMER_ID))
+|> filter(.CUSTOMER_ID >= 2 and .NAME != "No Sales")
+|> select { CUSTOMER_ID = .CUSTOMER_ID, NAME = .NAME }
+|> order_by(asc(.CUSTOMER_ID))
 
 -- Sort the independently queried sales relation.
 sales
-    |> filter(.AMOUNT > 10 and .CUSTOMER_ID != 4)
-    |> select(.SALE_ID, .CUSTOMER_ID, .AMOUNT)
-    |> order_by(asc(.SALE_ID))
+|> filter(.AMOUNT > 10 and .CUSTOMER_ID != 4)
+|> select { SALE_ID = .SALE_ID, CUSTOMER_ID = .CUSTOMER_ID, AMOUNT = .AMOUNT }
+|> order_by(asc(.SALE_ID))

@@ -48,3 +48,68 @@ impl std::fmt::Display for Diagnostic {
         }
     }
 }
+
+/// A stable, machine-readable reason a target cannot preserve La semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractCode {
+    DecimalUnavailable,
+    DecimalPrecision,
+    DecimalScale,
+    DecimalRounding,
+    DivisionSemantics,
+    AverageSemantics,
+    IntegerSemantics,
+    AggregateSemantics,
+    FloatSemantics,
+    DecimalCatalog,
+    IntegerRange,
+}
+
+impl ContractCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DecimalUnavailable => "E_BACKEND_DECIMAL",
+            Self::DecimalPrecision => "E_DECIMAL_PRECISION",
+            Self::DecimalScale => "E_DECIMAL_SCALE",
+            Self::DecimalRounding => "E_DECIMAL_ROUNDING",
+            Self::DivisionSemantics => "E_DIVISION_SEMANTICS",
+            Self::AverageSemantics => "E_AVERAGE_SEMANTICS",
+            Self::IntegerSemantics => "E_INTEGER_SEMANTICS",
+            Self::AggregateSemantics => "E_AGGREGATE_SEMANTICS",
+            Self::FloatSemantics => "E_FLOAT_SEMANTICS",
+            Self::DecimalCatalog => "E_DECIMAL_CATALOG",
+            Self::IntegerRange => "E_INTEGER_RANGE",
+        }
+    }
+}
+
+/// Backend contract failures carry logical query locations, not guessed source
+/// spans. AST/IR expressions do not yet retain source spans through inlining.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractDiagnostic {
+    pub code: ContractCode,
+    pub backend: &'static str,
+    pub context: String,
+    pub expression: String,
+    pub required: String,
+    pub limitation: String,
+    pub help: String,
+}
+
+impl std::fmt::Display for ContractDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "error[{}]: backend cannot preserve La's contract\n  target: {}\n  at: {}\n  expression: {}\n  required: {}\n  limitation: {}\n  help: {}",
+            self.code.as_str(),
+            self.backend,
+            self.context,
+            self.expression,
+            self.required,
+            self.limitation,
+            self.help
+        )
+    }
+}
+
+impl std::error::Error for ContractDiagnostic {}

@@ -7,7 +7,12 @@ the generated SQL. La does not currently provide a general-purpose runtime or
 generate table-creation/migration DDL.
 
 > La is an early compiler prototype. The current implementation targets DuckDB;
-> consult the [feature status](docs/internal/status.md) for limitations.
+> consult the [feature overview](docs/explanation/overview.md) for limitations.
+
+See the [feature overview](docs/explanation/overview.md) for the supported feature
+list and [roadmap](docs/explanation/roadmap.md) for priorities and deferred work.
+The current scope is query-only, with DuckDB stabilization ahead of additional
+backends or language expansion.
 
 ## Language at a glance
 
@@ -69,7 +74,7 @@ cargo run -- parse examples/v0.la
 cargo run -- compile --db examples/v0.duckdb examples/v0.la
 
 # Compile and execute a query
-cargo run -- run examples/v0.la examples/v0.duckdb
+cargo run -- run --db examples/v0.duckdb examples/v0.la
 
 # Start a stateful interactive query session (submit with a final semicolon)
 cargo run -- repl --db examples/v0.duckdb
@@ -104,11 +109,13 @@ The [`examples/`](examples/) directory contains runnable La sources:
 ## Documentation
 
 - [Tutorials](docs/tutorial/hello-world.md) — learn by doing
-- [How-to guides](docs/how-to/filter-with-a-function.md) — accomplish a task
-- [Language and CLI reference](docs/reference/index.md) — syntax, types, operators, commands
-- [Explanation](docs/explanation/compile-to-sql.md) — how La turns a query into SQL
-- [Feature status](docs/internal/status.md) — current implementation boundaries
-- [Project direction and roadmap](docs/internal/plan.md) — future direction
+- [Install La](docs/how-to/install-la.md) — install the command or use a checkout
+- [REPL guide](docs/how-to/use-the-repl.md) — interactive workflow and troubleshooting
+- [Reusable functions](docs/how-to/write-reusable-functions.md) — scalar and relational functions
+- [Syntax and expressions](docs/reference/syntax.md) — language rules and glossary
+- [CLI reference](docs/reference/cli.md) — arguments, commands, and outputs
+- [Feature overview and scope](docs/explanation/overview.md) — supported features and boundaries
+- [Roadmap](docs/explanation/roadmap.md) — priorities, stabilization gate, and deferred work
 
 See [docs/index.md](docs/index.md) for the full documentation index.
 

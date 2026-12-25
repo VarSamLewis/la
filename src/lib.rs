@@ -19,20 +19,25 @@ pub mod backend;
 pub mod check;
 /// Diagnostic/error types.
 pub mod error;
-/// Formatting checks.
+/// Source formatting and explicit style checks.
 pub mod fmt;
 /// Typed relational intermediate representation.
 pub mod ir;
 /// AST -> IR lowering pass.
 pub mod lower;
+/// Canonical numeric conversions and checked aggregate lowering.
+pub mod numeric;
 /// Parser implementation for the v0 La surface syntax.
 pub mod parser;
 /// Backend-independent logical-to-physical schema lowering.
 pub mod physical;
 /// Interactive command-line REPL.
 pub mod repl;
+mod source;
 /// SQL code generation.
 pub mod sql;
+/// Source string decoding.
+pub mod strings;
 /// Shared scalar typing and built-in signatures.
 pub mod typing;
 /// Type and shape validation.

@@ -21,8 +21,20 @@ relation_expression
 Declarations are separated by whitespace/newlines; semicolons are not needed.
 
 Supported comments are `-- line comment`, `// line comment`, and non-nested
-`/* block comment */` where accepted by the parser/formatter. Source formatting
-is checked by CLI validation.
+`/* block comment */`, wherever whitespace is accepted. Formatting is independent
+of syntax: parsing, compilation, execution, and the REPL accept valid source
+regardless of indentation, tabs, trailing spaces, or a missing final newline.
+
+### Formatting
+
+Use `la fmt file.la` to format in place, or `la fmt --check file.la` for a
+non-writing CI check. The formatter uses four spaces per multiline delimiter
+nesting level, normalizes whitespace outside strings/comments, ensures a final
+newline, and chooses canonical pipeline spellings. It preserves compact inline
+layouts and existing line breaks (with at most one blank line), rather than
+reflowing expressions to a line-width limit. String contents and comment text
+are preserved. Formatting validates syntax but does not require a database or
+successful semantic checking. Invalid syntax is never written back.
 
 ## Name casing
 
@@ -32,10 +44,13 @@ use `sum(...)`, `filter(...)`, `group_by(...)`, `order_by(...)`, `asc(...)`, and
 the built-ins.
 
 User-declared names (function names, parameters, bindings, types, fields, and
-ADT variants) currently resolve case-sensitively in La. DuckDB catalog matching
-for physical table/column names is case-insensitive. Case-insensitive resolution
-for user-declared names is a planned consistency improvement, not current
-behavior.
+ADT variants) resolve case-sensitively in La by design. `customers` and
+`Customers`, or `.Name` and `.name`, are different names. DuckDB catalog matching
+for physical table/column names is case-insensitive, but that does not change
+La name resolution. Names exposed together in one SQL schema/projection must
+not collide ignoring case: `select { Name = .name, name = .name }` is rejected.
+Join lambda aliases must likewise be distinct ignoring case. Distinct qualified
+join inputs can each have an `id` column; use `left.id` and `right.id`.
 
 ## Type declarations
 
@@ -63,6 +78,31 @@ and `null` (in null checks and ADT match patterns). Unary `-` forms negative num
 Exponent notation and leading-dot numeric literals are not supported. String
 values are escaped when emitted to SQL. See [numeric behavior](types.md#numeric-behavior)
 for precision, promotion, division, and overflow.
+
+### Strings
+
+Strings use double quotes only. Literal Unicode is accepted. Supported escapes:
+
+| Source | Value |
+| --- | --- |
+| `\"` | Double quote |
+| `\\` | Backslash |
+| `\n` | Newline |
+| `\r` | Carriage return |
+| `\t` | Tab |
+| `\u{1F600}` | Unicode scalar value, here 😀 (1–6 hex digits) |
+
+```la
+"She said \"hello\"."
+"C:\\data\\sales.csv"
+"first line\nsecond line"
+"Unicode: \u{1F600} 😀"
+```
+
+Unknown escapes, invalid Unicode scalar values (including surrogates), and raw
+newlines inside strings are syntax errors. Use `\n`/`\r` for line breaks.
+Single quotes are ordinary characters inside double-quoted strings, not source
+string delimiters. SQL quoting is a separate compiler responsibility.
 
 ### Column access
 
@@ -118,14 +158,14 @@ scalar functions have a single expression body:
 
 ```la
 fn classify(amount: Decimal) -> String =
-    if amount >= 1000 then "high" else "regular"
+if amount >= 1000 then "high" else "regular"
 ```
 
-Function calls are expanded at compile time, not registered as SQL UDFs.
-Nullable scalar parameters and return types use `?`, just like schema fields.
-Nullable arguments cannot be passed to non-null parameters without handling
-missing values (for example, with `coalesce`).
-Constant recursion may be evaluated at compile time; recursive calls depending
+Function calls are expanded into the caller's query. See
+[function parameter/result types](types.md#function-parameter-and-result-types)
+for `Function`, `Table<Row>`, structural inputs, and nullable signature contracts.
+Recursive functions require an explicit result annotation. Constant recursion
+may be evaluated at compile time; recursive calls depending
 on row data are rejected. `Function` parameters support statically supplied
 named functions and lambdas; function values cannot be stored as runtime data.
 
@@ -169,17 +209,34 @@ not execute until `la run` or another explicit execution boundary.
 
 ## Type and business predicates
 
-No type-level business predicate syntax is implemented yet. The intended
-direction is for such a predicate to reuse ordinary La query expressions, not
-introduce a separate constraint language. For example, `score <= 10` would be
-written using the same comparison expression as a filter. Database `CHECK`
-generation or validation at data boundaries is future work; a type declaration
-currently does not enforce this predicate. See the
-[type-constraint roadmap](../internal/plan.md#type-constraints-and-sql-enforcement-roadmap).
+There is no type-level business predicate syntax. Write business predicates as
+ordinary query expressions, such as `filter(.score <= 10)`. Deferred refinements
+and data-enforcement designs are listed in the [roadmap](../explanation/roadmap.md).
 
 ## Errors and limitations
 
 The compiler reports syntax, name/schema, type/shape, and catalog errors before
 execution where possible. Ambiguous unqualified fields, unknown columns,
 unsupported scalar types, invalid function arities, and non-exhaustive matches
-are rejected. For current implementation boundaries see [status](../internal/status.md).
+are rejected. For current boundaries see [overview and scope](../explanation/overview.md).
+
+## Glossary
+
+| Term | Meaning in La |
+| --- | --- |
+| AST | Abstract syntax tree: parsed declarations and expressions, before type/shape lowering. |
+| Lowering | Translating a high-level representation into a more explicit one, such as source into a typed query plan or arithmetic into checked operations. |
+| IR | Intermediate representation: the typed relational plan between parsing and SQL emission. |
+| Logical schema | Query-visible field names, types, and nullability, independent of storage layout. |
+| Physical schema | Actual database columns/types, including ADT storage layout. |
+| Catalog | Metadata about existing tables/columns/types; reading it is not a scan of all stored values. |
+| Backend/adapter | Integration that checks an engine's capabilities, emits compatible SQL, and handles database access. Only DuckDB is implemented today. |
+| Semantic contract | An observable guarantee, such as checked overflow or NULL ordering, that an adapter must preserve or reject with a reason. |
+| ADT | Algebraic data type: a closed choice among variants, optionally with named payloads. |
+| Tag/discriminator | The value identifying an ADT's selected variant, separate from its payload. |
+| Flattened/portable representation | ADT storage using a tag and separate variant/payload columns. "Portable" describes the layout, not support for every engine. |
+| Native representation | A backend-specific layout, currently compatible DuckDB STRUCT columns, preserving the logical ADT semantics. |
+| Inlining/specialization | Expanding a function/lambda into its caller at compilation, rather than storing runtime function values or installing SQL UDFs. |
+| Deferred query | A binding/function result describing a plan; naming it does not execute or materialize it. |
+| Null extension | A left join's NULL right-side values for unmatched left rows. |
+| Execution/materialization boundary | A point at which a plan is executed and results obtained, such as `run` or a REPL query. |

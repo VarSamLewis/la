@@ -2,6 +2,7 @@
 //
 // Supported commands:
 //   la parse [--show] <file.la>             Validate a La file; print AST with --show
+//   la fmt [--check] <file.la>              Format source or check style without writing
 //   la compile [--db <db>] <file.la>         Check, catalog-check, and emit SQL
 //   la run <file.la> [db.duckdb]             Compile and execute against DuckDB (default: :memory:)
 //   la repl [--db <db>]                     Start an interactive query session
@@ -36,24 +37,6 @@ fn main() {
     // Collect command-line arguments, skipping argv[0] (the program name).
     let args: Vec<String> = env::args().skip(1).collect();
 
-    if args.first().is_some_and(|arg| arg == "repl") {
-        let rest = &args[1..];
-        if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
-            println!("usage: la repl [database.duckdb]");
-            return;
-        }
-        if rest.len() > 1 {
-            eprintln!("usage: la repl [database.duckdb]");
-            process::exit(2);
-        }
-        let database = rest.first().map(String::as_str).unwrap_or(":memory:");
-        if let Err(err) = la::repl::run(database, false) {
-            eprintln!("REPL error: {err}");
-            process::exit(1);
-        }
-        return;
-    }
-
     // Handle informational flags before requiring a command or source file.
     // These flags intentionally work on their own, like conventional CLI tools.
     let informational_args = args
@@ -72,6 +55,22 @@ fn main() {
             }
             _ => {}
         }
+    }
+
+    if let Some((_, usage)) = COMMAND_USAGE.iter().find(|(command, _)| {
+        informational_args
+            .first()
+            .is_some_and(|arg| arg.as_str() == *command)
+    }) && informational_args
+        .iter()
+        .skip(1)
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
+        println!("usage: {usage}");
+        if informational_args[0].as_str() == "fmt" {
+            println!("\nFormat source in place; --check checks without writing.");
+        }
+        return;
     }
 
     let parsed = match parse_args(&args) {
@@ -114,6 +113,22 @@ fn main() {
     };
 
     match parsed.command.as_str() {
+        "fmt" => {
+            let result = if parsed.check_format {
+                la::fmt::check_format(&source)
+            } else {
+                la::fmt::format_source(&source).and_then(|formatted| {
+                    if formatted != source {
+                        fs::write(&parsed.path, formatted).map_err(|error| error.to_string())?;
+                    }
+                    Ok(())
+                })
+            };
+            if let Err(error) = result {
+                eprintln!("{}: {error}", parsed.path);
+                process::exit(1);
+            }
+        }
         "parse" => cmd_parse(&parsed.path, &source, parsed.show_ast),
         "compile" => cmd_compile(
             &parsed.path,
@@ -144,6 +159,23 @@ fn init_logging(verbose: bool) {
 }
 
 /// Print command usage and available informational flags.
+const COMMAND_USAGE: &[(&str, &str)] = &[
+    ("parse", "la [--verbose] parse [--show] <file.la>"),
+    ("fmt", "la [--verbose] fmt [--check] <file.la>"),
+    (
+        "compile",
+        "la [--verbose] compile [--native-adts] <file.la> (--db <db.duckdb> | <db.duckdb>)",
+    ),
+    (
+        "run",
+        "la [--verbose] run [--native-adts] <file.la> [--db <db.duckdb> | <db.duckdb>]",
+    ),
+    (
+        "repl",
+        "la [--verbose] repl [--native-adts] [--db <db.duckdb> | <db.duckdb>]",
+    ),
+];
+
 fn print_usage() {
     println!(
         "La v{} — functional query language",
@@ -151,25 +183,26 @@ fn print_usage() {
     );
     println!();
     println!("usage:");
-    println!("  la [--verbose] parse [--show] <file.la>");
-    println!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
-    println!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
-    println!("  la [--verbose] repl [--native-adts] [--db <db.duckdb>]");
+    for (_, usage) in COMMAND_USAGE {
+        println!("  {usage}");
+    }
     println!();
     println!("options:");
     println!("  -h, --help       Print this help message");
     println!("  -V, --version    Print the La version");
     println!("      --native-adts Use native DuckDB STRUCT columns (requires matching catalog)");
     println!("      --verbose    Enable debug-level diagnostic logs");
+    println!("      --check      Check formatting without writing (fmt only)");
+    println!("      --db <path>  DuckDB database; positional paths are also accepted");
+    println!("                  Required by compile; run/repl default to empty :memory:");
 }
 
 /// Print command usage to stderr for argument errors.
 fn print_usage_to_stderr() {
     eprintln!("usage:");
-    eprintln!("  la [--verbose] parse [--show] <file.la>");
-    eprintln!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
-    eprintln!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
-    eprintln!("  la [--verbose] repl [--native-adts] [--db <db.duckdb>]");
+    for (_, usage) in COMMAND_USAGE {
+        eprintln!("  {usage}");
+    }
 }
 
 /// Parsed CLI arguments.
@@ -177,6 +210,7 @@ struct Args {
     command: String,
     path: String,
     show_ast: bool,
+    check_format: bool,
     db: Option<String>,
     native_adts: bool,
     verbose: bool,
@@ -200,6 +234,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             command: "parse".to_string(),
             path: args[0].clone(),
             show_ast: false,
+            check_format: false,
             db: None,
             native_adts: false,
             verbose,
@@ -207,10 +242,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
 
     let command = args[0].clone();
-    if !matches!(command.as_str(), "parse" | "compile" | "run" | "repl") {
+    if !matches!(
+        command.as_str(),
+        "parse" | "compile" | "run" | "repl" | "fmt"
+    ) {
         return Err(format!("unknown command: {command}"));
     }
     let mut show_ast = false;
+    let mut check_format = false;
     let mut db = None;
     let mut native_adts = false;
     let mut path: Option<String> = None;
@@ -218,6 +257,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--check" => {
+                check_format = true;
+                i += 1;
+            }
             "--show" => {
                 show_ast = true;
                 i += 1;
@@ -227,10 +270,19 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 i += 1;
             }
             "--db" => {
+                if db.is_some() {
+                    return Err(
+                        "database specified more than once; use either --db or a positional path"
+                            .into(),
+                    );
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("--db requires a database path".to_string());
                 };
+                if val.starts_with('-') {
+                    return Err("--db requires a database path, not another flag".into());
+                }
                 db = Some(val.clone());
                 i += 1;
             }
@@ -239,9 +291,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             }
             arg => {
                 if command == "repl" {
-                    return Err(format!("unexpected argument: {arg}; use --db <database>"));
-                }
-                if path.is_none() {
+                    if db.is_some() {
+                        return Err("database specified more than once; use either --db or a positional path".into());
+                    }
+                    db = Some(arg.to_string());
+                } else if path.is_none() {
                     path = Some(arg.to_string());
                 } else if (command == "run" || command == "compile") && db.is_none() {
                     // Back-compat/ergonomics: `la run/compile file.la db.duckdb`
@@ -261,6 +315,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     };
 
     // Validate flag/command combinations.
+    if check_format && command != "fmt" {
+        return Err("--check is only supported by `la fmt`".into());
+    }
     if show_ast && command != "parse" {
         return Err("--show is only supported by `la parse`".to_string());
     }
@@ -269,10 +326,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--native-adts is only supported by `la compile`, `la run`, and `la repl`".to_string(),
         );
     }
-    if db.is_some() && command == "parse" {
-        return Err(
-            "--db is not supported by `la parse` (parse is backend-independent)".to_string(),
-        );
+    if db.is_some() && (command == "parse" || command == "fmt") {
+        return Err(format!(
+            "--db is not supported by `la {command}` (backend-independent)"
+        ));
     }
     if command == "compile" && db.is_none() {
         return Err(
@@ -285,6 +342,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         command,
         path,
         show_ast,
+        check_format,
         db,
         native_adts,
         verbose,
@@ -366,7 +424,9 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
         }
     }
 
-    // Stage 6: SQL emission.
+    check_backend_contracts(path, db_path, &plans, "compile");
+
+    // SQL emission follows catalog and backend-contract checks.
     print_check_event(CheckEvent {
         step: "sql",
         label: "SQL emission",
@@ -423,6 +483,28 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
     println!("SQL written to {}", sql_artifact.display());
 }
 
+fn check_backend_contracts(path: &str, db_path: &str, plans: &[la::ir::Relation], command: &str) {
+    print_check_event(CheckEvent {
+        step: "contracts",
+        label: "Backend contracts",
+        status: StepStatus::Running,
+    });
+    if let Err(err) = la::backend::duckdb::check_contracts(db_path, plans) {
+        print_check_event(CheckEvent {
+            step: "contracts",
+            label: "Backend contracts",
+            status: StepStatus::Failed(err.clone()),
+        });
+        eprintln!("\n{path}: {command} failed\n[backend contracts] {err}");
+        process::exit(1);
+    }
+    print_check_event(CheckEvent {
+        step: "contracts",
+        label: "Backend contracts",
+        status: StepStatus::Ok,
+    });
+}
+
 /// Handle `la run`.
 fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
     println!("Running {path}");
@@ -469,6 +551,8 @@ fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
         label: "Catalog checks",
         status: StepStatus::Ok,
     });
+
+    check_backend_contracts(path, db_path, &plans, "run");
 
     // SQL emission.
     print_check_event(CheckEvent {
@@ -680,7 +764,13 @@ mod tests {
         assert!(args.native_adts);
         assert!(args.verbose);
         assert!(parse_args(&["repl".into(), "--show".into()]).is_err());
-        assert!(parse_args(&["repl".into(), "file.la".into()]).is_err());
+        assert_eq!(
+            parse_args(&["repl".into(), "test.duckdb".into()])
+                .unwrap()
+                .db
+                .as_deref(),
+            Some("test.duckdb")
+        );
         assert!(parse_args(&["repl".into(), "--db".into()]).is_err());
     }
 }

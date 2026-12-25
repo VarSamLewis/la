@@ -1,151 +1,100 @@
 # CLI reference
 
-The `la` command-line tool parses La source, compiles it to DuckDB SQL, and can
-execute the resulting query. The current backend is DuckDB.
+La checks source, emits DuckDB SQL, and optionally executes it. For interactive
+usage and troubleshooting, see [Use the REPL](../how-to/use-the-repl.md).
 
-## Commands at a glance
+## Commands
 
-| Command | Purpose | Database needed |
+`--verbose` enables diagnostic logs on stderr and can appear before or after the
+command. `la --help`, `la <command> --help`, and `la --version` need no source file
+or database. A bare `la file.la` is shorthand for `la parse file.la`.
+
+| Command | Purpose | Database |
 | --- | --- | --- |
-| `la parse <file.la>` | Parse and validate source without a database | No |
-| `la compile <file.la> <db>` | Validate against catalog and emit SQL | Yes |
-| `la run <file.la> [db]` | Validate, compile, and execute | Optional; defaults to `:memory:` |
-| `la repl [--db <db>]` | Start a stateful interactive query session | Optional; defaults to `:memory:` |
+| `la parse [--show] <file.la>` | Parse, resolve names, and check types/shapes; `--show` prints the AST | Not used |
+| `la fmt [--check] <file.la>` | Format in place; `--check` checks without writing | Not used |
+| `la compile [--native-adts] --db <db> <file.la>` | Check the catalog/contracts and emit SQL | Required |
+| `la run [--native-adts] [--db <db>] <file.la>` | Compile and execute | Defaults to `:memory:` |
+| `la repl [--native-adts] [--db <db>]` | Start a stateful interactive session | Defaults to `:memory:` |
 
-Run `la --help` or `la <command> --help` for options supported by the installed
-binary. A bare `la file.la` is shorthand for `la parse file.la`.
+`--native-adts` requires compatible native DuckDB STRUCT storage for payload
+ADTs. Without the flag, compatible native layouts may be selected automatically;
+otherwise flattened columns are used. See [native ADT setup](../how-to/use-native-adts.md).
+`parse` and `fmt` reject database and native-layout flags.
 
-## `la parse`
+## Database arguments
 
-```sh
-la parse [--show] <file.la>
-```
-
-Runs formatting, parsing, name/schema resolution, and type/shape checks. It does
-not open a database or verify that a declared table exists. `--show` includes
-additional parsed representation details. A valid file exits successfully;
-validation errors are printed with the failing stage and a nonzero exit status.
-
-## `la compile`
+Prefer `--db <path>` consistently for `compile`, `run`, and `repl`. Positional
+database arguments remain supported without warnings:
 
 ```sh
-la compile [--db <database>] <file.la> [database]
+la compile query.la data.duckdb
+la run query.la data.duckdb
+la repl data.duckdb
 ```
 
-Checks the source, consults the DuckDB catalog for referenced tables and
-declared column/type compatibility, then emits SQL. The SQL is printed and
-written to `target/<source-name>.sql` (creating `target/` if needed). A database
-path can be supplied with `--db` or positionally as supported by the CLI.
+For `compile`/`run`, the first positional argument is always the La source file;
+the second is the database. For `repl`, the only positional argument is the
+database. Specify the database once: repeating `--db` or mixing named and
+positional database arguments is an argument error. A missing `--db` value is
+also an error. `compile` requires a database argument in either form.
 
-Compilation is query compilation, not schema migration: it does not create
-tables or install `CHECK` constraints.
+`:memory:` selects a fresh, empty database for the command/session. La does not
+create tables or run DDL from source, so ordinary queries over declared tables
+need an already initialized database file. Create it externally with DuckDB,
+then pass its path; see [prepare the tutorial database](../tutorial/prepare-sample-database.md).
+An embedding application may initialize its own connection before using the
+compiler/backend APIs, but the CLI does not provide an initialization hook.
 
-## `la run`
+## Formatting
 
-```sh
-la run [--native-adts] [--verbose] <file.la> [database]
-```
+`la fmt file.la` formats in place. `la fmt --check file.la` leaves the file
+unchanged and exits 1 if formatting would change it, or if syntax is invalid;
+already formatted files exit 0. Invalid syntax is never written back. Formatting
+does not require semantic validity or a database. Ordinary checking/compilation
+accepts valid syntax regardless of style; see [formatting policy](syntax.md#formatting).
 
-Performs the same checks as compile, emits SQL, executes it against DuckDB, and
-prints results. If no database is specified, it uses `:memory:`; that database
-is empty unless the program or caller initializes it. Generated SQL is also
-written under `target/`.
+## Validation and outputs
 
-`--native-adts` requires compatible native DuckDB `STRUCT` storage for payload
-ADTs; without it, compatible native structures may be selected automatically,
-otherwise flattened storage is used. `--verbose` enables diagnostic logging on
-stderr, including compiler representations and SQL.
+Applicable stages run in this order:
 
-## `la repl`
+1. Syntax parsing.
+2. Name/schema resolution and type/pipeline-shape checking.
+3. DuckDB catalog compatibility (`compile`/`run`).
+4. Backend semantic-contract checks (`compile`/`run`).
+5. SQL emission (`compile`/`run`).
+6. SQL execution (`run`).
 
-```sh
-la repl [--db <database>] [--native-adts] [--verbose]
-```
+Catalog and backend-contract checks inspect metadata, not all stored values.
+Unsupported semantics are rejected with a reason before emission/execution.
+See [types](types.md) for numeric and input-contract guarantees.
 
-Starts an interactive query session with editable input, arrow-key navigation,
-and history for complete submissions (kept only until exit). The `la> ` prompt
-starts a submission; pressing Enter without a final `;` continues at `... `.
-A final semicolon outside strings/comments submits the accumulated input.
-Trailing comments are allowed. The semicolon is REPL framing, not La syntax;
-use one terminator for the entire submission, not between its declarations.
+`compile` prints SQL. `run` prints its generated SQL and query results. Both write
+`target/<source-stem>.sql` relative to the working directory, creating `target/`
+if needed. Sources with the same file stem share that artifact name. The REPL
+prints results but does not write SQL artifacts.
 
-**Do not type or paste the `la>` or `...` prompts.** They are displayed by the
-REPL, not part of La source. The examples below contain only text to enter.
-Start top-level declarations without leading spaces; indent continuation lines
-in multiples of four spaces.
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success (including REPL EOF) |
+| 1 | File, syntax, semantic, catalog, execution, or format-check failure |
+| 2 | Invalid command-line arguments |
 
-For a database containing `CUSTOMER`, start a fresh session and enter:
-
-```la
-type Customer = { CUSTOMER_ID: Int, NAME: String };
-```
-
-Then enter this query, pressing Enter after each line (or paste the whole block):
-
-```la
-table<Customer>("CUSTOMER")
-    |> limit(5);
-```
-
-The first line continues at the `... ` prompt; the final `;` submits the query.
-You can run the query again without repeating the type declaration. If
-`Customer` is already defined in your session, skip the declaration above.
-
-Successful `type`, `fn`, and `let` declarations remain available until exit.
-Bindings are deferred queries, not materialized results. Duplicate declarations
-are rejected, including reuse of a function name as a binding. Bare query
-expressions execute only for the current submission; old queries are not
-replayed. Standalone scalar evaluation is not supported.
-
-The same DuckDB connection is used for every submission. Without `--db` it is
-an empty in-memory database; type declarations do not create tables. Bindings
-undergo type and catalog checks even when no query is executed. `--native-adts`
-and `--verbose` behave as for `run`. SQL artifacts are not written by the REPL.
-
-Errors return to the prompt without committing declarations from the failed
-submission. This does not roll back database effects of earlier queries in a
-multi-query submission. Ctrl-C clears pending input; Ctrl-D exits and discards
-incomplete input. Within La source, the existing formatting and lexical rules
-still apply, including 4-space indentation increments and strings without
-backslash escapes.
-
-If you accidentally paste a prompt or unwanted leading spaces, press Ctrl-C
-to clear any pending input, then enter the source again without the prompts.
-An indentation error means the source contains leading spaces that are not a
-multiple of four. A duplicate-declaration error means that name is already
-defined in the session; reuse it rather than declaring it again, or exit and
-start a fresh session.
-
-## Validation stages
-
-The tool reports progress through applicable stages:
-
-1. Formatting checks.
-2. Syntax parsing.
-3. Name and schema resolution.
-4. Type and pipeline-shape checks.
-5. DuckDB catalog checks (`compile` and `run`).
-6. SQL emission.
-7. SQL execution (`run` only).
-
-`parse` is backend-independent. `compile`, `run`, and `repl` currently require DuckDB.
+REPL submission errors return to the prompt. Accepted declarations persist only
+after a whole submission succeeds; this is not a database transaction and does
+not undo earlier database effects. See the [REPL guide](../how-to/use-the-repl.md#state-and-errors).
 
 ## Examples
 
 ```sh
-la parse examples/v0.la
-la compile --db examples/v0.duckdb examples/v0.la
-la run examples/v0.la examples/v0.duckdb
-la run --native-adts examples/payload_adt_native.la examples/v0.duckdb
+la parse query.la
+la fmt --check query.la
+la compile --db data.duckdb query.la
+la run --db data.duckdb query.la
+la repl --db data.duckdb
 ```
 
-For runnable samples and database preparation, see the repository's
-[`examples/`](../../examples/) and [tutorials](../tutorial/hello-world.md).
-
-## Outputs and failures
-
-Successful `compile` prints generated SQL; successful `run` prints result rows.
-Both write the generated SQL file beneath `target/`. Validation failures
-identify the stage when available; DuckDB execution failures are reported by
-the backend. Paths and default database behavior are relative to the current
-working directory unless an absolute path is supplied.
+These commands use an installed `la` executable; see [installation](../how-to/install-la.md).
+From a source checkout, prefix arguments with `cargo run --` instead; build
+profiles and development-shell instructions belong in the
+[development guide](../internal/development.md).

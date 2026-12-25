@@ -1,55 +1,43 @@
 # La documentation
 
-La is a small typed, functional language that compiles queries to DuckDB SQL.
-Choose a page based on what you want to do:
+La is a typed, functional query language that compiles relational pipelines to
+DuckDB SQL. Start with the overview or follow the tutorials to run a query.
 
-## Quick start
+## Overview and design
 
-| Goal | Page |
-| --- | --- |
-| Write and run your first La query | [Tutorial: From an empty file to `SELECT 1`](tutorial/hello-world.md) |
-| Create the shared tutorial database | [Tutorial: Prepare the tutorial database](tutorial/prepare-sample-database.md) |
-| Join tables and aggregate per-customer revenue | [Tutorial: Joins and per-customer revenue](tutorial/joins-and-revenue.md) |
-| Write a reusable scalar function | [How-to: Write a scalar function](how-to/write-a-scalar-function.md) |
-| Filter rows with a reusable relational function | [How-to: Filter rows with a reusable function](how-to/filter-with-a-function.md) |
-| Use native DuckDB `STRUCT` columns for ADTs | [How-to: Use native ADTs](how-to/use-native-adts.md) |
-| Look up language syntax | [Reference: Syntax and expressions](reference/syntax.md) |
-| Look up types and schemas | [Reference: Types and schemas](reference/types.md) |
-| Look up relational operators | [Reference: Relational operators](reference/operators.md) |
-| Look up CLI commands and options | [Reference: CLI reference](reference/cli.md) |
-| Understand how La turns a query into SQL | [Explanation: How La turns a query into SQL](explanation/compile-to-sql.md) |
-| Understand La's type system and nullability | [Explanation: Type system and nullability](explanation/type-system-and-nullability.md) |
+- [Feature overview and scope](explanation/overview.md) — supported capabilities,
+  intentional boundaries, and how compilation works.
+- [Roadmap](explanation/roadmap.md) — stabilization gate, priorities, and deferred work.
+- [Why query types include missing values](explanation/type-system-and-nullability.md)
+  — rationale and worked examples.
 
-## Tutorials — learn by doing
+## Tutorials
 
-- [Prepare the tutorial database](tutorial/prepare-sample-database.md) — create
-  the shared `tutorial.duckdb` file used by the other tutorials.
-- [From an empty file to `SELECT 1`](tutorial/hello-world.md) — create and run
-  a tiny La query.
-- [Joins and per-customer revenue](tutorial/joins-and-revenue.md) — join two
-  tables, group, aggregate, and sort the results.
+- [From an empty file to SELECT 1](tutorial/hello-world.md) — your first query.
+- [Prepare the tutorial database](tutorial/prepare-sample-database.md) — shared sample data.
+- [Joins and per-customer revenue](tutorial/joins-and-revenue.md) — aggregation
+  including customers without sales.
 
-## How-to guides — accomplish a task
+## How-to guides
 
-- [Filter rows with a reusable function](how-to/filter-with-a-function.md).
-- [Write a scalar function](how-to/write-a-scalar-function.md).
-- [Use native DuckDB `STRUCT` columns for ADTs](how-to/use-native-adts.md).
+- [Install La](how-to/install-la.md) — install the command or use a checkout.
+- [Write reusable functions](how-to/write-reusable-functions.md) — scalar
+  calculations and relational transformations.
+- [Use the REPL](how-to/use-the-repl.md) — interactive workflow and troubleshooting.
+- [Use native ADTs](how-to/use-native-adts.md) — create and query native/flattened storage.
 
-## Reference — look up details
+## Reference
 
-- [Language and CLI reference](reference/index.md) — current syntax, commands,
-  and feature-status links.
-- [Syntax and expressions](reference/syntax.md).
-- [Types and schemas](reference/types.md).
-- [Relational operators](reference/operators.md).
-- [CLI reference](reference/cli.md).
+- [Syntax and expressions](reference/syntax.md) — grammar, formatting, and a
+  [glossary](reference/syntax.md#glossary).
+- [Types and schemas](reference/types.md) — canonical type and numeric contracts.
+- [Relational operators](reference/operators.md) — pipelines, joins, aggregates, and ordering.
+- [CLI](reference/cli.md) — arguments, commands, outputs, and exit codes.
 
-## Explanation — understand the design
+## Contributor documentation
 
-- [How La turns a query into SQL](explanation/compile-to-sql.md).
-- [Type system and nullability](explanation/type-system-and-nullability.md).
-
-Internal documentation: [status](internal/status.md), [IR](internal/ir.md),
-[lowering](internal/lowering.md), [development setup](internal/development.md),
-[documentation requirements](internal/documentation-requirements.md), and
-[project plan](internal/plan.md).
+- [Development](internal/development.md) — build, test, and repository setup.
+- [Typed IR](internal/ir.md) — planning representation.
+- [Physical lowering](internal/lowering.md) — logical-to-storage mapping.
+- [Backend contracts](internal/backend-contracts.md) — capability and numeric checks.
+- [Documentation requirements](internal/documentation-requirements.md) — writing guidelines.

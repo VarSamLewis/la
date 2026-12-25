@@ -14,10 +14,26 @@ cargo run -- run examples/v0.la examples/v0.duckdb
 
 A bare `cargo run -- examples/v0.la` is shorthand for `parse`.
 
+For the shared-library environment supplied by this repository:
+
+```sh
+nix develop
+python examples/setup_duckdb.py
+cargo run -- compile --db examples/v0.duckdb examples/v0.la
+cargo run -- run --db examples/v0.duckdb examples/v0.la
+cargo run -- repl --db examples/v0.duckdb
+```
+
+The setup script recreates its output database; use it only on disposable sample
+data. `examples/v0.duckdb` contains six customers (including one without sales),
+eleven sales, and flattened/native invoice tables. Tutorial SQL instead creates
+the separate `tutorial.duckdb` dataset with three customers and three sales.
+The public [installation guide](../how-to/install-la.md) explains command installation.
+
 For a self-contained build that compiles DuckDB from source:
 
 ```sh
-cargo run --features duckdb-bundled -- run examples/v0.la examples/v0.duckdb
+cargo run --no-default-features --features duckdb-bundled -- run --db examples/v0.duckdb examples/v0.la
 ```
 
 ## Features
@@ -37,6 +53,10 @@ cargo test
 
 The CLI has argument-parsing tests in `src/main.rs`; end-to-end behavior is
 covered by `tests/cli.rs` and the example sources under `examples/`.
+`tests/documentation.rs` executes tutorial SQL/source snippets and checks their
+results, native/flattened ADT equivalence, and local documentation links. Keep
+executable tutorial snippets in fenced `la`/`sql` blocks so these checks track
+the published examples.
 
 ## Lint
 

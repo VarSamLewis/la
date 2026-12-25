@@ -1,8 +1,8 @@
 -- Pure scalar functions are expanded into SQL expressions at compile time.
 fn classify(amount: Decimal) -> String =
-    if amount >= 100 then "high"
-    else if amount >= 20 then "medium"
-    else "low"
+if amount >= 100 then "high"
+else if amount >= 20 then "medium"
+else "low"
 
 type Sale = {
     SALE_ID: Int,
@@ -11,9 +11,9 @@ type Sale = {
 }
 
 table<Sale>("SALES")
-    |> select {
-        SALE_ID = .SALE_ID,
-        CUSTOMER_ID = .CUSTOMER_ID,
-        AMOUNT = .AMOUNT,
-        CATEGORY = classify(.AMOUNT)
-    }
+|> select {
+    SALE_ID = .SALE_ID,
+    CUSTOMER_ID = .CUSTOMER_ID,
+    AMOUNT = .AMOUNT,
+    CATEGORY = classify(.AMOUNT)
+}

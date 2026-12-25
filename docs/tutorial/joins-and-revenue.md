@@ -1,93 +1,28 @@
 # Joins and per-customer revenue
 
-In this tutorial we join the `CUSTOMER` and `SALES` tables, group sales by
-customer, aggregate each customer's revenue, and sort the result by revenue.
+Join customers to their sales, aggregate revenue, and keep customers with no
+sales. You need the [installed La command](../how-to/install-la.md), a text
+editor, and `tutorial.duckdb` from [database preparation](prepare-sample-database.md).
 
-You need:
+## 1. Inspect the example data
 
-- `tutorial.duckdb` containing the `CUSTOMER` and `SALES` tables. Create it by
-  following [Prepare the tutorial database](prepare-sample-database.md).
-- A text editor for creating `revenue.la`.
-
-The tables look like this:
-
-| CUSTOMER | |
-| --- | --- |
 | CUSTOMER_ID | NAME |
+| --- | --- |
 | 1 | Ada |
 | 2 | Linus |
+| 3 | Mina |
 
-| SALES | | |
-| --- | --- | --- |
 | SALE_ID | CUSTOMER_ID | AMOUNT |
+| --- | --- | --- |
 | 1 | 1 | 18.50 |
 | 2 | 1 | 42.00 |
 | 3 | 2 | 23.00 |
 
-## 1. Declare the table shapes
+Mina has no sales. A left join will keep her and make the sale-side columns NULL.
 
-Create `revenue.la` and describe the shape of each source table:
+## 2. Declare and join the sources
 
-```la
-type Customer = {
-    CUSTOMER_ID: Int,
-    NAME: String
-}
-
-type Sale = {
-    SALE_ID: Int,
-    CUSTOMER_ID: Int,
-    AMOUNT: Decimal
-}
-```
-
-## 2. Join customers to their sales
-
-Bind each table, then left-join customers to sales so customers without sales
-are still included:
-
-```la
-let customers = table<Customer>("CUSTOMER")
-let sales = table<Sale>("SALES")
-
-customers
-    |> left_join(sales, (customer, sale) ->
-        customer.CUSTOMER_ID == sale.CUSTOMER_ID)
-```
-
-The join lambda names qualify fields from the left (`customer`) and right
-(`sale`) inputs. Because this is a left join, a customer with no matching sales
-produces one row whose sale columns are SQL `NULL`.
-
-## 3. Group by customer and aggregate revenue
-
-Group by the customer key, then aggregate the sale amounts per group:
-
-```la
-    |> group_by(customer.CUSTOMER_ID, customer.NAME)
-    |> aggregate {
-        SALE_COUNT = count(sale.SALE_ID),
-        TOTAL_REVENUE = sum(sale.AMOUNT)
-    }
-```
-
-`group_by` lists the grouping keys. `aggregate` projects the group keys and one
-named aggregate per output column. `count(sale.SALE_ID)` counts non-null sale
-rows, so a customer without sales gets a count of `0`; `sum(sale.AMOUNT)` is
-`NULL` for them.
-
-## 4. Order and limit
-
-Sort by total revenue descending and return the top customers:
-
-```la
-    |> order_by(desc(.TOTAL_REVENUE))
-    |> limit(10)
-```
-
-## 5. Complete file
-
-Together those steps form `revenue.la`:
+Create `revenue.la`:
 
 ```la
 type Customer = {
@@ -105,45 +40,89 @@ let customers = table<Customer>("CUSTOMER")
 let sales = table<Sale>("SALES")
 
 customers
-    |> left_join(sales, (customer, sale) ->
-        customer.CUSTOMER_ID == sale.CUSTOMER_ID)
-    |> group_by(customer.CUSTOMER_ID, customer.NAME)
-    |> aggregate {
-        SALE_COUNT = count(sale.SALE_ID),
-        TOTAL_REVENUE = sum(sale.AMOUNT)
-    }
-    |> order_by(desc(.TOTAL_REVENUE))
-    |> limit(10)
+|> left_join(sales, (customer, sale) ->
+    customer.CUSTOMER_ID == sale.CUSTOMER_ID)
 ```
 
-## 6. Run it
+`customer` and `sale` qualify the two input schemas, including in later steps.
+They are not persistent bindings outside this pipeline. Qualify shared names
+such as `CUSTOMER_ID` to avoid ambiguity.
+
+## 3. Group, aggregate, and order
+
+Append these steps to the pipeline:
+
+```la
+|> group_by(customer.CUSTOMER_ID, customer.NAME)
+|> aggregate {
+    SALE_COUNT = count(sale.SALE_ID),
+    TOTAL_REVENUE = sum(sale.AMOUNT)
+}
+|> order_by(desc(.TOTAL_REVENUE), .CUSTOMER_ID)
+|> limit(10)
+```
+
+`count(sale.SALE_ID)` counts non-null sale IDs. For Mina that is zero, whereas
+`count()` would count the left join's single null-extended row. The sum is NULL
+because there are no non-null amounts. Use `coalesce(sum(sale.AMOUNT), 0)` when
+your business meaning calls for zero instead.
+
+The aggregate exposes the group keys and named aggregate outputs. Use their
+unqualified output names after aggregation, rather than the old join aliases.
+NULL revenue sorts last, even descending; the customer key breaks revenue ties.
+
+## 4. Complete file
+
+```la
+type Customer = {
+    CUSTOMER_ID: Int,
+    NAME: String
+}
+
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+let customers = table<Customer>("CUSTOMER")
+let sales = table<Sale>("SALES")
+
+customers
+|> left_join(sales, (customer, sale) ->
+    customer.CUSTOMER_ID == sale.CUSTOMER_ID)
+|> group_by(customer.CUSTOMER_ID, customer.NAME)
+|> aggregate {
+    SALE_COUNT = count(sale.SALE_ID),
+    TOTAL_REVENUE = sum(sale.AMOUNT)
+}
+|> order_by(desc(.TOTAL_REVENUE), .CUSTOMER_ID)
+|> limit(10)
+```
+
+## 5. Check, compile, and run
 
 ```sh
-la run revenue.la tutorial.duckdb
+la parse revenue.la
+la fmt --check revenue.la
+la compile --db tutorial.duckdb revenue.la
+la run --db tutorial.duckdb revenue.la
 ```
 
-Or build and run from the repository root:
+From a source checkout, replace `la` with `cargo run --`; for example,
+`cargo run -- run --db tutorial.duckdb revenue.la`.
 
-```sh
-cargo run -- run revenue.la tutorial.duckdb
-```
+The CLI prints progress and SQL, writes `target/revenue.sql`, and returns these
+three result rows (table spacing here is illustrative):
 
-The generated SQL is printed, written to `target/revenue.sql`, and executed
-against DuckDB. The result lists each customer with their sale count and total
-revenue, highest revenue first:
-
-```
--- query 1
+```text
 CUSTOMER_ID | NAME  | SALE_COUNT | TOTAL_REVENUE
 1           | Ada   | 2          | 60.50
 2           | Linus | 1          | 23.00
+3           | Mina  | 0          | NULL
 ```
 
-`order_by(...) |> limit(10)` means the query returns at most 10 rows from the
-requested ordering. A limit without an ordering does not specify which rows are
-chosen.
-
-For the syntax used here, see the
-[language reference](../reference/syntax.md) and
-[relational operators](../reference/operators.md). The same pipeline shape
-appears in [`examples/v0.la`](../../examples/v0.la).
+The limit selects the first rows in the requested ordering. Without ordering,
+which rows a limit selects is unspecified. See [ordering rules](../reference/operators.md#sort-key-precedence).
+The repository's [`examples/v0.la`](../../examples/v0.la) uses the same pipeline
+shape with a different sample dataset.

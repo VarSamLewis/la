@@ -4,5 +4,5 @@ type Customer = {
 }
 
 table<Customer>("CUSTOMER")
-    |> select(1)
-    |> limit(1)
+|> select { value = 1 }
+|> limit(1)

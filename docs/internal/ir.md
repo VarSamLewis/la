@@ -6,6 +6,36 @@ implemented in `src/ir.rs`. The surface syntax is defined in
 
 The IR is **planning-oriented**: it represents resolved, typed relational operations. SQL query shaping/rendering is a separate phase (`src/sql.rs`) that converts IR into a SQL query model and then renders SQL.
 
+Numeric lowering (`src/numeric.rs`) inserts null-preserving `NumericCast`
+expressions targeting `Int64` or `Float64`, without changing logical schemas.
+`CheckedIntSum` encodes signed-128 accumulation with a checked signed-64 nullable
+result. This makes widths and aggregate policy explicit before dialect rendering;
+backends cannot silently inherit source-column arithmetic widths. See
+[backend contracts](backend-contracts.md) for capability checks and diagnostics.
+`TypeAnnotation` preserves resolved non-numeric column types through physical
+path rewriting; unlike `PatternBinding`, it cannot refine nullability. It emits
+only its underlying expression and prevents repeated lowering from guessing the
+type of a native STRUCT field from an already-rewritten scan schema.
+
+Ordering is a property of the relational tree: `Sort` establishes it;
+`Filter`, `Project` (including lowered maps), and `Limit` preserve it;
+`Join`, `Aggregate`, and `Distinct` clear it. Another `Sort` replaces it.
+SQL lowering tracks the effective keys in `SqlQuery.order_by`. At preserving
+subquery boundaries, it projects collision-safe hidden key columns and emits
+an outer `ORDER BY` referencing them. Logical output projections exclude these
+columns, including before DISTINCT so they cannot affect row equality. Inner
+ordered limits remain in place. Every key renders explicit `NULLS LAST`, in
+either direction; no stability or implicit tie-breaking is promised.
+
+Join input aliasing renames scans directly, but wraps derived relations in an
+identity `Project` with a rebound output schema. Its expressions still reference
+the original input scope. SQL FROM shaping emits the projection as a subquery
+under the join lambda alias, so internal names, filters, aggregates, and ordered
+limits are not rewritten or moved across the join. Derived inputs must expose
+unique output names (case-insensitively for SQL), otherwise users must project
+distinct names first. This boundary preserves types and numeric catalog facts;
+left-join null extension still happens only in the join's output schema.
+
 ## 1. Type system
 
 ```rust

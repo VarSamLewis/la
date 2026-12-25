@@ -214,7 +214,7 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
         }
     }
 
-    Ok(plans)
+    plans.iter().map(crate::numeric::lower_plan).collect()
 }
 
 fn is_table_type(name: &str) -> bool {
@@ -1220,6 +1220,12 @@ fn lower_join(
     }
     let left_alias = &params[0];
     let right_alias = &params[1];
+    if left_alias.eq_ignore_ascii_case(right_alias) {
+        return Err(
+            "join lambda parameters must have distinct aliases (ignoring SQL identifier case)"
+                .into(),
+        );
+    }
 
     let left = rename_relation_alias(left, left_alias)?;
     let right = rename_relation_alias(right, right_alias)?;
@@ -1390,18 +1396,14 @@ fn lower_filter(
     })
 }
 
-/// Lower a `select(...)` / `project(...)` step.
-///
-/// Supports:
-/// - `select(.COL, .OTHER)`
-/// - `select { OUT = expr, ... }` (aggregate-body-like syntax)
+/// Lower a named `select { OUT = expr, ... }` (or its `project` alias).
 fn lower_select(
     input: ir::Relation,
     step: &ast::PipelineStep,
     variants: &HashMap<String, VariantInfo>,
 ) -> Result<ir::Relation, String> {
     if step.args.is_empty() {
-        return Err("select expects at least one argument".to_string());
+        return Err("projection outputs must be named; use `select { name = expression }`".into());
     }
     let scope = input.schema().to_vec();
 
@@ -1435,29 +1437,7 @@ fn lower_select(
         }
     }
 
-    // Positional form: select(.COL, expr, ...)
-    let mut columns = Vec::new();
-    let mut schema = Vec::new();
-    for arg in &step.args {
-        let expr = lower_scalar_expr(arg, &scope, variants)?;
-        let name = infer_expr_name(arg, &expr);
-        let ty = infer_expr_type(&expr, &scope)?;
-        schema.push(ir::Field {
-            relation: "sel".to_string(),
-            name: name.clone(),
-            ty,
-        });
-        columns.push(ir::NamedExpr { name, expr });
-    }
-    ensure_unique_names(
-        columns.iter().map(|column| column.name.as_str()),
-        "select output",
-    )?;
-    Ok(ir::Relation::Project {
-        input: Box::new(input),
-        columns,
-        schema,
-    })
+    Err("projection outputs must be named; use `select { name = expression }` or `map(row -> { name = row.field })`".into())
 }
 
 /// Lower an `order_by(...)` / `sort(...)` step.
@@ -2394,8 +2374,10 @@ fn resolve_unqualified_column(name: &str, scope: &[ir::Field]) -> Result<ir::Exp
 fn ensure_unique_names<'a>(names: impl Iterator<Item = &'a str>, kind: &str) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for name in names {
-        if !seen.insert(name) {
-            return Err(format!("duplicate {kind} name `{name}`"));
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(format!(
+                "duplicate {kind} name `{name}` (SQL output names must be distinct ignoring case)"
+            ));
         }
     }
     Ok(())
@@ -2415,8 +2397,9 @@ fn infer_expr_name(arg: &ast::Expr, lowered: &ir::Expr) -> String {
 
 /// Rename the exposed alias of a relation.
 ///
-/// v0 supports renaming scans directly. Joins/aggregates have multiple internal
-/// aliases and are not renamed as whole relations in this simple pass.
+/// Scans can be renamed directly. Derived inputs get an identity projection:
+/// only its output schema is rebound, leaving internal scopes/expressions intact.
+/// SQL shaping exposes that projection as a subquery with the requested alias.
 fn rename_relation_alias(rel: ir::Relation, new_alias: &str) -> Result<ir::Relation, String> {
     match rel {
         ir::Relation::Scan {
@@ -2439,14 +2422,41 @@ fn rename_relation_alias(rel: ir::Relation, new_alias: &str) -> Result<ir::Relat
                 schema,
             })
         }
-        ir::Relation::Filter { .. }
-        | ir::Relation::Project { .. }
-        | ir::Relation::Join { .. }
-        | ir::Relation::Aggregate { .. }
-        | ir::Relation::Sort { .. }
-        | ir::Relation::Limit { .. }
-        | ir::Relation::Distinct { .. } => {
-            Err("v0 lowering only supports renaming scan relations in join inputs".to_string())
+        input => {
+            let mut names = std::collections::HashSet::new();
+            for field in input.schema() {
+                if !names.insert(field.name.to_ascii_lowercase()) {
+                    return Err(format!(
+                        "join input `{new_alias}` has duplicate output column `{}`; project distinct column names before joining it as a single relation",
+                        field.name
+                    ));
+                }
+            }
+            let columns = input
+                .schema()
+                .iter()
+                .map(|field| ir::NamedExpr {
+                    name: field.name.clone(),
+                    expr: ir::Expr::Column {
+                        relation: field.relation.clone(),
+                        name: field.name.clone(),
+                    },
+                })
+                .collect();
+            let schema = input
+                .schema()
+                .iter()
+                .cloned()
+                .map(|mut field| {
+                    field.relation = new_alias.to_string();
+                    field
+                })
+                .collect();
+            Ok(ir::Relation::Project {
+                input: Box::new(input),
+                columns,
+                schema,
+            })
         }
     }
 }
@@ -2497,7 +2507,7 @@ let sales = table<Sale>("SALES")
 
 sales
 |> filter(.AMOUNT > 10)
-|> select(.SALE_ID, .AMOUNT)
+|> select { SALE_ID = .SALE_ID, AMOUNT = .AMOUNT }
 |> order_by(desc(.AMOUNT))
 |> limit(5)
 "#;
@@ -2607,7 +2617,7 @@ table<Sale>("SALES")
             sql.contains("WHERE (t0.AMOUNT > CAST('0' AS BIGINT))"),
             "{sql}"
         );
-        assert!(sql.contains("t0.SALE_ID AS ID"), "{sql}");
+        assert!(sql.contains("CAST(t0.SALE_ID AS BIGINT) AS ID"), "{sql}");
     }
 
     #[test]
@@ -2622,7 +2632,9 @@ table<Row>("ROWS") |> map(r -> { VALUE = apply(increment, r.VALUE) })
         let plans = lower_file(&file).expect("lower higher-order example");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
         assert!(
-            sql.contains("(t0.VALUE + CAST('1' AS BIGINT)) AS VALUE"),
+            sql.contains(
+                "CAST((CAST(t0.VALUE AS BIGINT) + CAST('1' AS BIGINT)) AS BIGINT) AS VALUE"
+            ),
             "{sql}"
         );
     }
@@ -2642,9 +2654,12 @@ table<Row>("ROWS") |> map(r -> {
         let file = parse_file(source).expect("parse closure example");
         let plans = lower_file(&file).expect("lower closure example");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
-        assert!(sql.contains("t0.VALUE + t0.OFFSET"), "{sql}");
         assert!(
-            sql.contains("CASE WHEN t0.USE_INCREMENT THEN (t0.VALUE + CAST('1' AS BIGINT)) ELSE (t0.VALUE * CAST('2' AS BIGINT)) END"),
+            sql.contains("CAST(t0.VALUE AS BIGINT) + CAST(t0.OFFSET AS BIGINT)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("CASE WHEN t0.USE_INCREMENT THEN CAST((CAST(t0.VALUE AS BIGINT) + CAST('1' AS BIGINT)) AS BIGINT) ELSE CAST((CAST(t0.VALUE AS BIGINT) * CAST('2' AS BIGINT)) AS BIGINT) END"),
             "{sql}"
         );
     }
@@ -2661,7 +2676,9 @@ table<Sale>("SALES") |> map_amount(x -> x + 1)
         let plans = lower_file(&file).expect("lower relational closure");
         let sql = crate::sql::emit_sql(&plans[0]).expect("emit SQL");
         assert!(
-            sql.contains("(t0.AMOUNT + CAST('1' AS BIGINT)) AS AMOUNT"),
+            sql.contains(
+                "CAST((CAST(t0.AMOUNT AS BIGINT) + CAST('1' AS BIGINT)) AS BIGINT) AS AMOUNT"
+            ),
             "{sql}"
         );
     }
@@ -2861,8 +2878,8 @@ rows |> select {
 "#;
         let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
         let sql = crate::sql::emit_sql(&plans[0]).expect("SQL emission");
-        assert!(sql.contains("RESULT_SUCCESS_AMOUNT + CAST('1' AS BIGINT)"));
-        assert!(sql.contains("RESULT_FAILURE_CODE + CAST('0' AS BIGINT)"));
+        assert!(sql.contains("RESULT_SUCCESS_AMOUNT AS BIGINT) + CAST('1' AS BIGINT)"));
+        assert!(sql.contains("RESULT_FAILURE_CODE AS BIGINT) + CAST('0' AS BIGINT)"));
     }
 
     #[test]
@@ -2881,7 +2898,7 @@ rows |> select {
         let plans = lower_file(&parse_file(input).expect("parse")).expect("lower");
         let sql = crate::sql::emit_sql(&plans[0]).expect("SQL emission");
         assert!(
-            sql.contains("WHEN (t0.RESULT_TAG = 'Success') AND ((t0.RESULT_SUCCESS_AMOUNT > CAST('0' AS BIGINT)))"),
+            sql.contains("WHEN (t0.RESULT_TAG = 'Success') AND ((CAST(t0.RESULT_SUCCESS_AMOUNT AS BIGINT) > CAST('0' AS BIGINT)))"),
             "{sql}"
         );
         assert!(sql.contains("WHEN TRUE THEN CAST('0' AS BIGINT)"));

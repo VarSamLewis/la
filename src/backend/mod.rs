@@ -6,9 +6,29 @@
 
 use crate::ir;
 
+pub mod capabilities;
+pub mod contracts;
+
 pub trait Backend {
+    /// Capabilities of this adapter's emitted operations, not just its engine.
+    fn capabilities(&self) -> capabilities::BackendCapabilities;
     fn check_catalog(&self, plans: &[ir::Relation]) -> Result<(), String>;
     fn run(&self, sql: &str) -> Result<String, String>;
+    fn emit_sql(&self, plan: &ir::Relation) -> Result<String, String>;
+
+    /// Catalog type metadata only; implementations must not scan stored values.
+    fn numeric_catalog(
+        &self,
+        _plans: &[ir::Relation],
+    ) -> Result<contracts::NumericCatalog, String> {
+        Ok(contracts::NumericCatalog::default())
+    }
+
+    fn check_contracts(&self, plans: &[ir::Relation]) -> Result<(), String> {
+        let catalog = self.numeric_catalog(plans)?;
+        contracts::check_contracts(plans, self.capabilities(), &catalog)
+            .map_err(|diagnostic| diagnostic.to_string())
+    }
 
     /// Optimize a portable physical plan for this backend. The default is the
     /// portable plan unchanged; implementations must preserve its semantics.
@@ -30,6 +50,10 @@ pub mod duckdb {
     const UNAVAILABLE: &str = "DuckDB support is not enabled in this build; rerun with `cargo run --features duckdb-backend -- ...` (or use `duckdb-bundled` for a self-contained source build)";
 
     pub fn check_catalog(_path: &str, _plans: &[ir::Relation]) -> Result<(), String> {
+        Err(UNAVAILABLE.to_string())
+    }
+
+    pub fn check_contracts(_path: &str, _plans: &[ir::Relation]) -> Result<(), String> {
         Err(UNAVAILABLE.to_string())
     }
 

@@ -161,7 +161,6 @@ fn numeric_literals_promotion_and_precedence_are_explicit() {
         "null < 1",
         "not 1",
         "-true",
-        "999999999999999999999999999999999999999.0",
         "9223372036854775808",
     ] {
         let source = format!(
@@ -170,7 +169,10 @@ fn numeric_literals_promotion_and_precedence_are_explicit() {
         assert!(check_source(&source, |_| {}).is_err(), "{expression}");
     }
     let sql = emit_sql(&plan("type Row = { n: Int }\ntable<Row>(\"rows\") |> select { x = not .n == 1, y = 0.10, z = 1.5f }\n")).unwrap();
-    assert!(sql.contains("(NOT (t0.n = CAST('1' AS BIGINT)))"), "{sql}");
+    assert!(
+        sql.contains("(NOT (CAST(t0.n AS BIGINT) = CAST('1' AS BIGINT)))"),
+        "{sql}"
+    );
     assert!(sql.contains("CAST('0.10' AS DECIMAL(2,2))"), "{sql}");
     assert!(sql.contains("CAST('1.5' AS DOUBLE)"), "{sql}");
 }
@@ -296,14 +298,11 @@ mod duckdb_tests {
             error.to_string().to_lowercase().contains("overflow"),
             "{error}"
         );
-        let query = sql("select { a = 9999999999999999999999999999999999999.0 * 100.0 }");
-        let error = conn
-            .query_row(&query, [], |row| row.get::<_, String>(0))
-            .unwrap_err();
-        assert!(
-            error.to_string().to_lowercase().contains("overflow"),
-            "{error}"
+        let p = plan(
+            "type Row = { n: Int }\ntable<Row>(\"rows\") |> select { a = 9999999999999999999999999999999999999.0 * 100.0 }\n",
         );
+        let error = emit_sql(&p).unwrap_err();
+        assert!(error.contains("E_DECIMAL_PRECISION"), "{error}");
         let query = sql(
             "select { a = 2147483647 + 1, b = -9223372036854775808, c = -coalesce(.n, 0), d = +coalesce(.n, 0) }",
         );

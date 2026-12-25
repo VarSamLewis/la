@@ -25,6 +25,8 @@ use crate::ast::{
 /// This is the public entry point used by the CLI and tests.
 /// Returns a human-readable error with line/column on failure.
 pub fn parse_file(input: &str) -> Result<File, String> {
+    // Validate strings/comments lexically first for precise escape diagnostics.
+    crate::source::tokens(input)?;
     let mut remaining = input;
     let mut items = Vec::new();
 
@@ -790,23 +792,25 @@ fn string_lit(input: &mut &str) -> ModalResult<Expr> {
 
 /// Parse the raw contents of a quoted string.
 ///
-/// v0 supports simple double-quoted strings without escape sequences.
+/// Decode source escapes without routing string contents through SQL syntax.
 fn string_lit_value(input: &mut &str) -> ModalResult<String> {
-    delimited('"', take_while(0.., |c| c != '"'), '"')
-        .map(|s: &str| s.to_string())
-        .parse_next(input)
+    if !input.starts_with('"') {
+        return Err(winnow::error::ErrMode::Backtrack(ContextError::new()));
+    }
+    let (value, consumed) = crate::strings::decode(input)
+        .map_err(|_| winnow::error::ErrMode::Cut(ContextError::new()))?;
+    *input = &input[consumed..];
+    Ok(value)
 }
 
 /// Decimal literals retain their source digits; `f` selects binary Float.
 fn number_lit(input: &mut &str) -> ModalResult<Expr> {
     let start = *input;
     let whole: &str = digit1.parse_next(input)?;
-    let mut scale = 0;
     let decimal = input.starts_with('.');
     if decimal {
         *input = &input[1..];
-        let fraction: &str = digit1.parse_next(input)?;
-        scale = fraction.len();
+        let _: &str = digit1.parse_next(input)?;
     }
     let text = &start[..start.len() - input.len()];
     if input.starts_with('f') {
@@ -814,10 +818,7 @@ fn number_lit(input: &mut &str) -> ModalResult<Expr> {
         return Ok(Expr::Float(text.to_string()));
     }
     if decimal {
-        let precision = whole.trim_start_matches('0').len() + scale;
-        if precision.max(1) > 38 || scale > 38 {
-            return Err(winnow::error::ErrMode::Cut(ContextError::new()));
-        }
+        // Precision is a target capability, not a grammar restriction.
         Ok(Expr::Decimal(text.to_string()))
     } else {
         whole
@@ -899,7 +900,10 @@ fn consume_ws(input: &mut &str, required: bool) -> ModalResult<()> {
         let before = *input;
         let trimmed = input.trim_start_matches(char::is_whitespace);
         *input = trimmed;
-        if let Some(rest) = input.strip_prefix("--") {
+        if let Some(rest) = input
+            .strip_prefix("--")
+            .or_else(|| input.strip_prefix("//"))
+        {
             *input = match rest.find('\n') {
                 Some(index) => &rest[index + 1..],
                 None => "",
@@ -1014,7 +1018,7 @@ let sales = table<Sale>("SALES")
 
 sales
 |> filter(.AMOUNT > 10 and .AMOUNT < 100)
-|> select(.SALE_ID, .AMOUNT)
+|> select { SALE_ID = .SALE_ID, AMOUNT = .AMOUNT }
 |> order_by(desc(.AMOUNT), asc(.SALE_ID))
 |> limit(5)
 "#;

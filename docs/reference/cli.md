@@ -55,10 +55,10 @@ when executing to supply multiple values:
 la run --db examples/v0.duckdb --param minimum_amount=100.00 examples/parameterized-query.la
 ```
 
-`--param` is supported only by `run`. `parse` and `compile` check declarations
-and generate SQL without values. Names are case-sensitive. All parameters used
-by any query must be supplied before execution begins; unused declarations may
-be omitted. Unknown names, duplicates, wrong types, NULL for non-nullable types,
+`--param` is supported only by `run`. `parse` checks declarations without values;
+`compile` also generates SQL without values. Names are case-sensitive. All
+parameters used by any query must be supplied before execution begins; unused
+declarations may be omitted. Unknown names, duplicates, wrong types, NULL for non-nullable types,
 and out-of-range values are errors. Values are bound through DuckDB's prepared
 statement API, never interpolated into SQL.
 
@@ -70,6 +70,20 @@ statement API, never interpolated into SQL.
 | `Bool` | `true` or `false` | `--param enabled=true` |
 | `String` | Double-quoted La string with its usual escapes | `--param 'name="O\u{27}Brien"'` |
 | Any nullable type | Unquoted `null` | `--param name=null` |
+
+The declared type determines how each value is parsed. For the example's
+`param minimum_amount: Decimal`, these supply the same exact threshold:
+
+```sh
+la run --db examples/v0.duckdb --param minimum_amount=10 examples/parameterized-query.la
+la run --db examples/v0.duckdb --param minimum_amount=10.00 examples/parameterized-query.la
+```
+
+The first command binds a Decimal, not an Int that DuckDB must reinterpret.
+An amount displayed as `10.000` reflects the result column's Decimal scale;
+it does not mean the threshold had to be written with three fractional digits.
+See [binding types and numeric promotion](types.md#binding-types-and-numeric-promotion)
+for the distinction between parameter parsing and numeric expression promotion.
 
 Shell quoting and La string quoting are separate: `--param 'name="null"'`
 binds the text `null`, while `--param name=null` binds SQL NULL. Decimal
@@ -98,13 +112,14 @@ Applicable stages run in this order:
 3. DuckDB catalog compatibility (`compile`/`run`).
 4. Backend semantic-contract checks (`compile`/`run`).
 5. SQL emission (`compile`/`run`).
-6. SQL execution (`run`).
+6. Validation of supplied parameter names, types, ranges, and required values (`run`).
+7. SQL execution with driver-bound values (`run`).
 
 Catalog and backend-contract checks inspect metadata, not all stored values.
 Unsupported semantics are rejected with a reason before emission/execution.
 See [types](types.md) for numeric and input-contract guarantees.
 
-`compile` prints SQL. `run` prints its generated SQL and query results. Both write
+`compile` prints SQL. `run` prints check progress and query results. Both write
 `target/<source-stem>.sql` relative to the working directory, creating `target/`
 if needed. Sources with the same file stem share that artifact name. The REPL
 prints results but does not write SQL artifacts.

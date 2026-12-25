@@ -74,7 +74,12 @@ with a physical table.
 ### External parameters
 
 Declare an external scalar with `param name: Type`, then use its name in scalar
-expressions. A declaration specifies a type, not a value. For example:
+expressions. A declaration specifies a type, not a value.
+
+Parameter declarations are **top-level items**. They may appear anywhere in a
+file, before or after the queries and functions that reference them, and are
+available throughout that file. Put them near the top for readability. They
+cannot be declared inside function bodies, lambdas, or pipeline expressions.
 
 ```la
 param minimum_amount: Decimal

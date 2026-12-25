@@ -44,6 +44,39 @@ Use an explicit `parameter == null` check when needed.
 All required bindings are validated before the first query executes. Unused
 declarations may be omitted; unknown or duplicate supplied names are errors.
 
+### Binding types and numeric promotion
+
+Text supplied through the CLI or REPL is interpreted according to the declared
+parameter type, not inferred using source-literal rules. For a Decimal parameter,
+`10`, `10.0`, and `10.00` all supply exactly ten. A decimal point is not required
+to establish its type. In La source, however, the literal `10` has type `Int`.
+
+La permits Int-to-Decimal promotion in expressions, including comparison of an
+Int parameter with a Decimal column. Backend contract checks still apply: a
+comparison requiring an exact common range beyond backend capacity is rejected.
+This expression-level promotion does not infer or change the parameter's
+declared binding type.
+
+La does not delegate arbitrary binding coercions to DuckDB. A quoted string
+such as `"10"` cannot bind a numeric parameter; Float spellings such as `10f`
+and exponent notation such as `1e1` cannot bind a Decimal parameter. The native
+Rust binding API likewise requires matching value variants: use
+`Value::Decimal("10".into())` for Decimal, not `Value::Float(10.0)` or
+`Value::String("10".into())`. A native `Value::Int` is an Int binding, not an
+implicit Decimal binding.
+
+Precision, scale, and nullability remain strict regardless of spelling:
+
+| Declaration | Accepted examples | Rejected examples |
+| --- | --- | --- |
+| `Decimal(3,0)` | `999`, `10.000`, `0` | `1000`, `0.001` |
+| `Decimal(3,3)` | `0`, `0.999`, `0.1000` | `1`, `0.0001` |
+| `Decimal(5,2)` | `10`, `999.99`, `1.23000` | `1000`, `1.001`, `null` |
+| `Decimal(5,2)?` | `10`, `999.99`, `1.23000`, `null` | `1000`, `1.001` |
+
+The goal is exact values and explicit type distinctions, not mandatory trailing
+zeroes. Extra zeroes never justify rounding a nonzero digit to fit a declaration.
+
 ## Record schemas
 
 A record declaration names the columns expected from a table:

@@ -27,6 +27,8 @@ pub mod ir;
 pub mod lower;
 /// Canonical numeric conversions and checked aggregate lowering.
 pub mod numeric;
+/// Typed external values and compiled-query binding manifests.
+pub mod parameters;
 /// Parser implementation for the v0 La surface syntax.
 pub mod parser;
 /// Backend-independent logical-to-physical schema lowering.

@@ -69,6 +69,11 @@ pub fn canonical(expr: Expr, ty: &Type) -> Expr {
 }
 
 fn cast(expr: Expr, target: NumericType, nullable: bool) -> Expr {
+    if let Expr::Parameter(p) = &expr
+        && p.ty == target.ty(nullable)
+    {
+        return expr;
+    }
     if let Expr::PatternBinding { expr: inner, .. } = &expr
         && matches!(inner.as_ref(), Expr::NumericCast { target: existing, .. } if *existing == target)
     {
@@ -132,7 +137,7 @@ fn lower_expr(expr: &Expr, scope: &[Field]) -> Result<Expr, String> {
                 },
             );
         }
-        Expr::Literal(_) => return Ok(expr),
+        Expr::Literal(_) | Expr::Parameter(_) => return Ok(expr),
         Expr::Unary { expr: value, .. }
         | Expr::IsNull { expr: value, .. }
         | Expr::FieldAccess { expr: value, .. }

@@ -14,7 +14,7 @@ or database. A bare `la file.la` is shorthand for `la parse file.la`.
 | `la parse [--show] <file.la>` | Parse, resolve names, and check types/shapes; `--show` prints the AST | Not used |
 | `la fmt [--check] <file.la>` | Format in place; `--check` checks without writing | Not used |
 | `la compile [--native-adts] --db <db> <file.la>` | Check the catalog/contracts and emit SQL | Required |
-| `la run [--native-adts] [--db <db>] <file.la>` | Compile and execute | Defaults to `:memory:` |
+| `la run [--native-adts] [--db <db>] [--param name=value] <file.la>` | Compile and execute | Defaults to `:memory:` |
 | `la repl [--native-adts] [--db <db>]` | Start a stateful interactive session | Defaults to `:memory:` |
 
 `--native-adts` requires compatible native DuckDB STRUCT storage for payload
@@ -46,6 +46,41 @@ then pass its path; see [prepare the tutorial database](../tutorial/prepare-samp
 An embedding application may initialize its own connection before using the
 compiler/backend APIs, but the CLI does not provide an initialization hook.
 
+## Parameter values
+
+Declare external values in source with `param name: Type`. Repeat `--param`
+when executing to supply multiple values:
+
+```sh
+la run --db examples/v0.duckdb --param minimum_amount=100.00 examples/parameterized-query.la
+```
+
+`--param` is supported only by `run`. `parse` and `compile` check declarations
+and generate SQL without values. Names are case-sensitive. All parameters used
+by any query must be supplied before execution begins; unused declarations may
+be omitted. Unknown names, duplicates, wrong types, NULL for non-nullable types,
+and out-of-range values are errors. Values are bound through DuckDB's prepared
+statement API, never interpolated into SQL.
+
+| Declared type | Value syntax | Shell example |
+| --- | --- | --- |
+| `Int` | Signed base-10 integer | `--param count=-10` |
+| `Decimal` | Signed fixed-point digits; no exponent notation | `--param amount=100.00` |
+| `Float` | Binary64 number, optional `f` suffix, or `NaN`/`inf`/`-inf` | `--param ratio=1.25f` |
+| `Bool` | `true` or `false` | `--param enabled=true` |
+| `String` | Double-quoted La string with its usual escapes | `--param 'name="O\u{27}Brien"'` |
+| Any nullable type | Unquoted `null` | `--param name=null` |
+
+Shell quoting and La string quoting are separate: `--param 'name="null"'`
+binds the text `null`, while `--param name=null` binds SQL NULL. Decimal
+precision/scale rules are documented under [parameter types](types.md#parameter-types).
+Float input also accepts exponent notation; this does not extend source-literal syntax.
+
+Generated SQL and manifests contain no supplied values, and binding diagnostics
+omit values. Queries can intentionally return their parameter values in results.
+Command-line arguments may be visible in shell history and process listings;
+do not treat `--param` as a secret-storage mechanism.
+
 ## Formatting
 
 `la fmt file.la` formats in place. `la fmt --check file.la` leaves the file
@@ -73,6 +108,14 @@ See [types](types.md) for numeric and input-contract guarantees.
 `target/<source-stem>.sql` relative to the working directory, creating `target/`
 if needed. Sources with the same file stem share that artifact name. The REPL
 prints results but does not write SQL artifacts.
+
+`compile` and successful binding validation in `run` also write
+`target/<source-stem>.params.tsv`, a value-free manifest with `query`,
+`placeholder`, `name`, and `type` columns. Query numbers are one-based;
+each query lists only its referenced parameters, sorted by La name. Repeated
+references reuse a named placeholder. Placeholder names may be encoded to
+preserve case-sensitive La names in DuckDB; use the manifest rather than
+guessing them. Parameter-free files produce a header-only manifest.
 
 | Exit code | Meaning |
 | --- | --- |

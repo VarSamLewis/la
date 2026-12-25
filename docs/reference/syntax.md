@@ -14,6 +14,7 @@ type Name = { FIELD: Type, ... }
 type Alias = ExistingType
 type Status = Pending | Complete
 fn function_name(parameter: Type) -> Type = expression
+param external_value: Type
 let binding = relation_expression
 relation_expression
 ```
@@ -69,6 +70,31 @@ Aliases, enum-only ADTs, and payload ADTs are described in the
 with a physical table.
 
 ## Expressions
+
+### External parameters
+
+Declare an external scalar with `param name: Type`, then use its name in scalar
+expressions. A declaration specifies a type, not a value. For example:
+
+```la
+param minimum_amount: Decimal
+type Sale = { AMOUNT: Decimal }
+table<Sale>("SALES")
+|> filter(.AMOUNT >= minimum_amount)
+```
+
+Supply values at execution with [`--param`](cli.md#parameter-values), or with
+the [REPL binding commands](../how-to/use-the-repl.md#bind-query-parameters).
+Checking and SQL compilation do not require values. Parameters remain database
+placeholders even when passed through inlined functions; they are never
+compile-time constants. Function/lambda parameters and pattern bindings shadow
+external parameters lexically. Duplicate value declarations, including collisions
+with functions, relation bindings, and ADT variants, are rejected.
+
+Parameters cannot replace identifiers, schema names, table names, operators,
+function names, or SQL fragments. `limit` still requires a constant integer.
+Defaults and composite bindings are not supported. See
+[parameter types](types.md#parameter-types) for Decimal precision and nullability.
 
 ### Literals
 

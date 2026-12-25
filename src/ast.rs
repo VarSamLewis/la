@@ -17,6 +17,8 @@ pub struct File {
 /// A top-level item in a La file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
+    /// An externally supplied scalar value; never a source-level constant.
+    Parameter(ParameterDecl),
     /// A schema/type declaration, e.g. `type Customer = { ... }`.
     TypeDecl(TypeDecl),
     /// A name binding, e.g. `let customers = table<Customer>("CUSTOMER")`.
@@ -25,6 +27,13 @@ pub enum Item {
     Function(FunctionDecl),
     /// A bare expression, e.g. the final pipeline query in the v0 example.
     Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParameterDecl {
+    pub name: String,
+    pub ty: TypeRef,
+    pub decimal: Option<(u8, u8)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +125,8 @@ pub struct LetBinding {
 /// the v0 parser simple.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
+    /// Resolved external parameter, inserted during name resolution only.
+    Parameter(crate::parameters::Parameter),
     /// A plain identifier, e.g. `customers` or `sales`.
     Ident(String),
 

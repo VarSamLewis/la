@@ -17,6 +17,67 @@ pub struct DuckDbBackend {
 }
 
 impl DuckDbBackend {
+    fn select(
+        &self,
+        sql: &str,
+        bindings: Option<(
+            &crate::parameters::Bindings,
+            &[crate::parameters::Parameter],
+        )>,
+    ) -> Result<String, String> {
+        let mut statement = self
+            .connection
+            .prepare(sql)
+            .map_err(|err| format!("DuckDB query preparation failed: {err}"))?;
+        let mut values = Vec::new();
+        for index in 1..=statement.parameter_count() {
+            let name = statement
+                .parameter_name(index)
+                .map_err(|_| "could not resolve DuckDB parameter name")?;
+            let (bindings, parameters) =
+                bindings.ok_or("SQL parameters require a compiled query and bindings")?;
+            let parameter = parameters
+                .iter()
+                .find(|p| p.placeholder().strip_prefix('$') == Some(name.as_str()))
+                .ok_or("unexpected SQL parameter")?;
+            let value = bindings
+                .get(&parameter.name)
+                .ok_or_else(|| format!("missing parameter `{}`", parameter.name))?;
+            use crate::parameters::Value;
+            use duckdb::types::Value as D;
+            values.push(match value {
+                Value::Null => D::Null,
+                Value::Int(v) => D::BigInt(*v),
+                Value::Float(v) => D::Double(*v),
+                Value::Bool(v) => D::Boolean(*v),
+                Value::String(v) | Value::Decimal(v) => D::Text(v.clone()),
+            });
+        }
+        // Driver errors may include bound values. Keep those out of diagnostics.
+        let failure = |err: duckdb::Error| {
+            if bindings.is_some() {
+                "DuckDB parameterized query failed (bound values omitted)".to_string()
+            } else {
+                format!("DuckDB query failed: {err}")
+            }
+        };
+        let mut rows = statement
+            .query(duckdb::params_from_iter(values.iter()))
+            .map_err(failure)?;
+        let statement = rows.as_ref().ok_or("DuckDB result statement unavailable")?;
+        let count = statement.column_count();
+        let headers = statement.column_names();
+        let mut result_rows = Vec::new();
+        while let Some(row) = rows.next().map_err(failure)? {
+            let values = (0..count)
+                .map(|index| row.get_ref(index).map(format_value))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(failure)?;
+            result_rows.push(values);
+        }
+        let headers = headers.iter().map(String::as_str).collect::<Vec<_>>();
+        Ok(render_table(&headers, &result_rows))
+    }
     pub fn open(path: &str) -> Result<Self, String> {
         let connection = Connection::open(path)
             .map_err(|err| format!("could not open DuckDB database `{path}`: {err}"))?;
@@ -397,11 +458,17 @@ fn rewrite_expr(expr: &mut ir::Expr, rewrites: &[ColumnRewrite]) {
         ir::Expr::FieldAccess { expr, .. } => rewrite_expr(expr, rewrites),
         ir::Expr::PatternBinding { expr, .. } => rewrite_expr(expr, rewrites),
         ir::Expr::TypeAnnotation { expr, .. } => rewrite_expr(expr, rewrites),
-        ir::Expr::Literal(_) => {}
+        ir::Expr::Literal(_) | ir::Expr::Parameter(_) => {}
     }
 }
 
 impl Backend for DuckDbBackend {
+    fn compile_query(
+        &self,
+        plan: &ir::Relation,
+    ) -> Result<crate::parameters::CompiledQuery, String> {
+        crate::sql::compile_query(plan)
+    }
     fn capabilities(&self) -> super::capabilities::BackendCapabilities {
         super::capabilities::BackendCapabilities::DUCKDB
     }
@@ -558,35 +625,20 @@ impl Backend for DuckDbBackend {
                 .map_err(|err| format!("DuckDB execution failed: {err}"))?;
             return Ok(String::new());
         }
-        let mut statement = self
-            .connection
-            .prepare(sql)
-            .map_err(|err| format!("DuckDB query preparation failed: {err}"))?;
-        let count = statement.column_count();
-        // Execute once to populate DuckDB's result schema, then execute the
-        // read pass. The driver exposes column names only after execution.
-        let schema_query = statement
-            .query([])
-            .map_err(|err| format!("DuckDB query failed: {err}"))?;
-        drop(schema_query);
-        // DuckDB makes result schema available once the statement is run.
-        let headers = statement.column_names().join("\t");
-        let mut rows = statement
-            .query([])
-            .map_err(|err| format!("DuckDB query failed: {err}"))?;
-        let headers = headers.split('\t').collect::<Vec<_>>();
-        let mut result_rows = Vec::new();
-        while let Some(row) = rows
-            .next()
-            .map_err(|err| format!("DuckDB result iteration failed: {err}"))?
-        {
-            let values = (0..count)
-                .map(|index| row.get_ref(index).map(format_value))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|err| format!("DuckDB result decoding failed: {err}"))?;
-            result_rows.push(values);
+        self.select(sql, None)
+    }
+
+    fn run_query(
+        &self,
+        query: &crate::parameters::CompiledQuery,
+        bindings: &crate::parameters::Bindings,
+    ) -> Result<String, String> {
+        bindings.check(query)?;
+        if query.parameters.is_empty() {
+            self.run(&query.sql)
+        } else {
+            self.select(&query.sql, Some((bindings, &query.parameters)))
         }
-        Ok(render_table(&headers, &result_rows))
     }
 
     fn optimize_plan(&self, portable: &ir::Relation) -> Result<ir::Relation, String> {
@@ -680,6 +732,14 @@ pub fn check_contracts(path: &str, plans: &[ir::Relation]) -> Result<(), String>
 
 pub fn run(path: &str, sql: &str) -> Result<String, String> {
     DuckDbBackend::open(path)?.run(sql)
+}
+
+pub fn run_query(
+    path: &str,
+    query: &crate::parameters::CompiledQuery,
+    bindings: &crate::parameters::Bindings,
+) -> Result<String, String> {
+    DuckDbBackend::open(path)?.run_query(query, bindings)
 }
 
 struct ScanInfo {

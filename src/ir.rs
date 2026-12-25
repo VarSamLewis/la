@@ -123,6 +123,8 @@ pub enum PhysicalRepresentation {
 /// A scalar expression in a query plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
+    /// A typed external value, bound by the database driver at execution.
+    Parameter(crate::parameters::Parameter),
     /// Preserve a resolved logical type across physical column-path rewriting.
     /// This is metadata only: it neither converts values nor refines nullability.
     TypeAnnotation {
@@ -245,7 +247,7 @@ impl Expr {
                     value.visit(visitor);
                 }
             }
-            Self::Column { .. } | Self::Literal(_) => {}
+            Self::Column { .. } | Self::Literal(_) | Self::Parameter(_) => {}
         }
     }
 }

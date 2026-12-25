@@ -25,6 +25,7 @@ exact accepted forms. Future work is listed separately in the [roadmap](roadmap.
 | Aggregation | Grouping and `count`, `sum`, `avg`, `min`, `max` | Aggregates other than `count` are conservatively nullable. |
 | Ordering and selection | `order_by`, `limit`, and `distinct` | NULLs sort last. Filters/projections/limits preserve order; joins/aggregates/distinct clear it. Ties are unspecified. |
 | Scalar types | `Int`, `Decimal`, `Float`, `Bool`, and `String` | Dates/timestamps and collections are not implemented. |
+| Query parameters | Typed `param` declarations with separate CLI/REPL values and DuckDB driver binding | Built-in scalars and nullable variants only; identifiers, SQL fragments, composite values, and parameterized limits are not supported. |
 | Nullability | `?`, null checks, three-valued comparisons/logic, and `coalesce` | Input declarations are trusted; filters do not refine subsequent column types. |
 | Numeric semantics | Checked Int64 scalar arithmetic, binary64 calculations, exact Decimal rules, explicit numeric promotion | Integer sums use checked signed-128 accumulation and a checked Int64 result; AVG converts inputs before aggregation. |
 | Expressions | Arithmetic, comparisons, Boolean logic, unary operators, and `if` | Comparisons cannot be chained. Operator precedence is language-defined. |

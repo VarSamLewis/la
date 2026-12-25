@@ -76,6 +76,9 @@ cargo run -- compile --db examples/v0.duckdb examples/v0.la
 # Compile and execute a query
 cargo run -- run --db examples/v0.duckdb examples/v0.la
 
+# Execute with an external, typed value (bound separately from SQL)
+cargo run -- run --db examples/v0.duckdb --param minimum_amount=100.00 examples/parameterized-query.la
+
 # Start a stateful interactive query session (submit with a final semicolon)
 cargo run -- repl --db examples/v0.duckdb
 ```
@@ -105,6 +108,7 @@ The [`examples/`](examples/) directory contains runnable La sources:
 | `generic_rows.la` | Structurally inferred row function applied to two shapes. |
 | `inner_join.la` | Inner join between two tables. |
 | `function_values.la` | Function values specialized at call sites. |
+| `parameterized-query.la` | Typed external values supplied with `--param`, using database parameter binding. |
 
 ## Documentation
 

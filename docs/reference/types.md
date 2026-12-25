@@ -16,6 +16,34 @@ emitted. They do not create database tables or install database constraints.
 
 `Float` is the language spelling; there is no separate La `Real` type.
 
+## Parameter types
+
+External `param` declarations support `Int`, `Decimal`, `Float`, `Bool`, and
+`String`, their nullable `?` forms, and transparent aliases of these types.
+Records, ADTs, tables, and functions cannot be externally bound. Types are
+declared in source, never inferred from supplied values.
+
+A bare `Decimal` parameter has the fixed binding type `DECIMAL(38,18)`; this
+does not change the type of existing Decimal literals or table columns. Use
+`param amount: Decimal(18,2)` or `Decimal(18,2)?` to choose a narrower contract.
+Precision must be 1–38, and scale must be 0–precision. This syntax is specific
+to parameter declarations, not general schema/function annotations. Values
+must fit exactly: excess integer digits or nonzero fractional digits beyond
+the declared scale are rejected before execution, not rounded. Trailing
+fractional zeroes may be discarded without loss. Decimal values never pass
+through binary floating point. Arithmetic contract checks use the declared
+range, not the particular execution's value; a narrower declaration can avoid
+an overly broad conservative range.
+
+`Int` bindings must fit signed 64-bit. Float bindings use binary64, including
+NaN/infinity. NULL requires a nullable declaration, even though a null literal
+is not generally a standalone source value. Ordinary comparison with a NULL
+parameter still yields SQL NULL; `x == parameter` does not become `IS NULL`.
+Use an explicit `parameter == null` check when needed.
+
+All required bindings are validated before the first query executes. Unused
+declarations may be omitted; unknown or duplicate supplied names are errors.
+
 ## Record schemas
 
 A record declaration names the columns expected from a table:

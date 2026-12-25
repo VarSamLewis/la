@@ -227,6 +227,13 @@ impl Checker<'_> {
         context: &str,
     ) -> ContractResult<NumericDomain> {
         let domain = match expr {
+            Expr::Parameter(p) => match p.decimal {
+                Some((precision, scale)) => NumericDomain::Decimal(DecimalShape {
+                    precision: precision.into(),
+                    scale: scale.into(),
+                }),
+                None => NumericDomain::from_type(&p.ty),
+            },
             Expr::NumericCast {
                 expr: value,
                 target,
@@ -597,6 +604,7 @@ impl Checker<'_> {
 /// Logical expression spelling for diagnostics; never dialect-specific SQL.
 fn describe(expr: &Expr) -> String {
     match expr {
+        Expr::Parameter(p) => p.name.clone(),
         Expr::NumericCast { expr, .. } => describe(expr),
         Expr::CheckedIntSum { expr } => format!("sum({})", describe(expr)),
         Expr::Column { relation, name } => format!("{relation}.{name}"),

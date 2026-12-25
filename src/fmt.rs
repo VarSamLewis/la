@@ -17,6 +17,9 @@ pub fn format_source(source: &str) -> Result<String, String> {
     let mut declared = HashSet::new();
     for item in &file.items {
         match item {
+            ast::Item::Parameter(parameter) => {
+                declared.insert(parameter.name.as_str());
+            }
             ast::Item::Function(function) => {
                 declared.insert(function.name.as_str());
                 declared.extend(function.params.iter().map(|param| param.name.as_str()));
@@ -89,6 +92,7 @@ pub fn format_source(source: &str) -> Result<String, String> {
 fn collect_lambda_names<'a>(expr: &'a ast::Expr, names: &mut HashSet<&'a str>) {
     use ast::Expr;
     match expr {
+        Expr::Parameter(_) => {}
         Expr::Lambda { params, body } => {
             names.extend(params.iter().map(String::as_str));
             collect_lambda_names(body, names);

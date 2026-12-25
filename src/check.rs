@@ -38,6 +38,7 @@ pub struct CheckEvent {
 pub struct CheckResult {
     pub ast: ast::File,
     pub plans: Vec<ir::Relation>,
+    pub parameters: Vec<crate::parameters::Parameter>,
 }
 
 /// Parse and semantically check a La source string.
@@ -113,7 +114,12 @@ where
     }
     report(step("typecheck", "Type/shape checks", StepStatus::Ok));
 
-    Ok(CheckResult { ast, plans })
+    let parameters = crate::parameters::declarations(&ast)?;
+    Ok(CheckResult {
+        ast,
+        plans,
+        parameters,
+    })
 }
 
 /// Attach a source location to semantic diagnostics when their referenced name

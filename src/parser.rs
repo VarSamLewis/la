@@ -62,6 +62,8 @@ pub fn parse_file(input: &str) -> Result<File, String> {
                                 .to_string()
                         } else if before.trim_start().starts_with("let") {
                             "invalid let binding (expected `let name = <expr>`)".to_string()
+                        } else if before.trim_start().starts_with("param") {
+                            "invalid parameter declaration (expected `param name: Type`, optionally `Decimal(p,s)?`)".to_string()
                         } else if before.trim().is_empty() {
                             "unexpected end of input".to_string()
                         } else {
@@ -104,12 +106,48 @@ fn offset_to_line_col(input: &str, offset: usize) -> (usize, usize) {
 /// falling back to a bare expression.
 fn item(input: &mut &str) -> ModalResult<Item> {
     alt((
+        parameter_decl.map(Item::Parameter),
         type_decl.map(Item::TypeDecl),
         function_decl.map(Item::Function),
         let_binding.map(Item::Let),
         expr.map(Item::Expr),
     ))
     .parse_next(input)
+}
+
+fn parameter_decl(input: &mut &str) -> ModalResult<crate::ast::ParameterDecl> {
+    keyword_boundary(input, "param")?;
+    ws1.parse_next(input)?;
+    let name = ident.parse_next(input)?;
+    (ws, ':', ws).parse_next(input)?;
+    let ty_name = ident.parse_next(input)?;
+    ws.parse_next(input)?;
+    let decimal = if input.starts_with('(') {
+        let (precision, scale): (&str, &str) = delimited(
+            ('(', ws),
+            (digit1, preceded((ws, ',', ws), digit1)),
+            (ws, ')', ws),
+        )
+        .parse_next(input)?;
+        Some((
+            precision
+                .parse()
+                .map_err(|_| winnow::error::ErrMode::Backtrack(ContextError::new()))?,
+            scale
+                .parse()
+                .map_err(|_| winnow::error::ErrMode::Backtrack(ContextError::new()))?,
+        ))
+    } else {
+        None
+    };
+    let nullable = opt('?').parse_next(input)?.is_some();
+    Ok(crate::ast::ParameterDecl {
+        name,
+        ty: TypeRef {
+            name: format!("{ty_name}{}", if nullable { "?" } else { "" }),
+        },
+        decimal,
+    })
 }
 
 fn function_decl(input: &mut &str) -> ModalResult<FunctionDecl> {
@@ -842,6 +880,7 @@ fn ident(input: &mut &str) -> ModalResult<String> {
             !matches!(
                 s,
                 "let"
+                    | "param"
                     | "type"
                     | "fn"
                     | "match"

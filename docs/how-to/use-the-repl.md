@@ -39,9 +39,34 @@ Indentation is stylistic, not a validity requirement. Up/down arrows edit sessio
 history; history is kept only until exit. Ctrl-C clears pending input. Ctrl-D
 exits and discards incomplete input.
 
+## Bind query parameters
+
+Declare a parameter in a normal submission:
+
+```la
+param minimum_amount: Decimal;
+```
+
+Then set its value using a command on its own line, without a semicolon:
+
+```text
+:param minimum_amount=100.00
+```
+
+Use `minimum_amount` in subsequent queries. Repeat `:param` to replace its value;
+`:unset minimum_amount` removes the value without removing its declaration.
+The parameter must already be declared, and an invalid replacement leaves the
+previous value intact. Missing values are reported before any query in a
+submission executes. Value syntax matches [`--param`](../reference/cli.md#parameter-values).
+
+Values are separate session state, not source constants. Binding commands are
+not added to REPL history. Commands are accepted only at an empty `la>` prompt,
+not within a pending multiline submission. Results can still display values if
+the query selects them.
+
 ## State and errors
 
-Successful `type`, `fn`, and `let` declarations remain available. Bindings are
+Successful `type`, `fn`, `param`, and `let` declarations remain available. Bindings are
 deferred query plans, not materialized rows. Bare queries execute only in the
 current submission; previous queries are not replayed. Standalone scalar
 evaluation is not supported.

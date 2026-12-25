@@ -116,6 +116,10 @@ pub fn call(function: &str, args: &[Type]) -> Result<Type, String> {
 
 pub fn infer_expr_type(expr: &Expr, scope: &[Field]) -> Result<Type, String> {
     match expr {
+        Expr::Parameter(p) => {
+            p.validate()?;
+            Ok(p.ty.clone())
+        }
         Expr::TypeAnnotation { expr, ty } => {
             if infer_expr_type(expr, scope)? != *ty {
                 return Err(

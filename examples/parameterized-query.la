@@ -1,0 +1,12 @@
+-- Values are supplied with --param, not embedded into the generated SQL.
+param minimum_amount: Decimal
+
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+table<Sale>("SALES")
+|> filter(.AMOUNT >= minimum_amount)
+|> order_by(.SALE_ID)

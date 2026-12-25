@@ -26,7 +26,7 @@ After that gate, the intended order is:
 
 | Order | Feature | Design focus | Current status |
 | --- | --- | --- | --- |
-| 1 | Parameterized queries | Typed externally supplied values and established database parameter binding; keep values separate from SQL text. | Not implemented. Existing function inlining is not external parameter binding. |
+| 1 | Parameterized queries | Typed externally supplied values and established database parameter binding; keep values separate from SQL text. | Implemented for built-in scalars and nullable variants, with CLI/REPL binding and value-free SQL manifests. Composite values and parameterized limits remain deferred. |
 | 2 | Practical string operations | A small, specified set of operations with clear NULL, Unicode, and backend behavior. | Deferred. String literals and escapes are already supported. |
 | 3 | Dates and timestamps | Explicit types and semantics, including a deliberate time-zone policy. | Not implemented; no syntax or time-zone policy is selected yet. |
 | 4 | Window functions | Explicit partition, ordering, and frame semantics that compose with pipelines. | Not implemented; syntax remains to be designed. |

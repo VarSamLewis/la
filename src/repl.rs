@@ -94,6 +94,7 @@ fn final_semicolon(source: &str) -> Option<usize> {
 pub struct Session<B> {
     backend: B,
     declarations: Vec<ast::Item>,
+    parameter_values: Vec<(String, String)>,
 }
 
 impl<B: Backend> Session<B> {
@@ -101,7 +102,26 @@ impl<B: Backend> Session<B> {
         Self {
             backend,
             declarations: Vec::new(),
+            parameter_values: Vec::new(),
         }
+    }
+
+    /// Set or replace a binding without embedding it into a declaration.
+    pub fn set_parameter(&mut self, assignment: &str) -> Result<(), String> {
+        let (name, value) = crate::parameters::assignment(assignment)?;
+        let declarations = crate::parameters::declarations(&ast::File {
+            items: self.declarations.clone(),
+        })?;
+        crate::parameters::Bindings::parse(&declarations, &[], &[(name.clone(), value.clone())])?;
+        self.parameter_values
+            .retain(|(existing, _)| existing != &name);
+        self.parameter_values.push((name, value));
+        Ok(())
+    }
+
+    pub fn unset_parameter(&mut self, name: &str) {
+        self.parameter_values
+            .retain(|(existing, _)| existing != name);
     }
 
     /// Check all declarations, compile and execute only this submission's
@@ -151,17 +171,22 @@ impl<B: Backend> Session<B> {
         self.backend
             .check_contracts(&plans)
             .map_err(|err| format!("[backend contracts] {err}"))?;
-        let sqls = plans
+        let queries = plans
             .iter()
-            .map(|plan| self.backend.emit_sql(plan))
+            .map(|plan| self.backend.compile_query(plan))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|err| format!("[sql] {err}"))?;
+        let queries = &queries[..query_count];
+        let parameters = crate::parameters::declarations(&file)?;
+        let bindings =
+            crate::parameters::Bindings::parse(&parameters, queries, &self.parameter_values)
+                .map_err(|err| format!("[parameters] {err}"))?;
         let mut outputs = Vec::new();
-        for sql in sqls.into_iter().take(query_count) {
-            log::debug!("REPL SQL:\n{sql}");
+        for query in queries {
+            log::debug!("REPL SQL:\n{}", query.sql);
             outputs.push(
                 self.backend
-                    .run(&sql)
+                    .run_query(query, &bindings)
                     .map_err(|err| format!("[exec] {err}"))?,
             );
         }
@@ -175,6 +200,7 @@ fn reject_duplicates(file: &ast::File) -> Result<(), String> {
     let mut values = HashSet::new();
     for item in &file.items {
         let (names, name) = match item {
+            ast::Item::Parameter(decl) => (&mut values, &decl.name),
             ast::Item::TypeDecl(decl) => (&mut types, &decl.name),
             ast::Item::Let(binding) => (&mut values, &binding.name),
             ast::Item::Function(function) => (&mut values, &function.name),
@@ -207,6 +233,18 @@ pub fn run(database: &str, native_adts: bool) -> Result<(), String> {
         let prompt = if buffer.is_empty() { "la> " } else { "... " };
         match editor.readline(prompt) {
             Ok(line) => {
+                if buffer.is_empty() {
+                    if let Some(assignment) = line.trim().strip_prefix(":param ") {
+                        if let Err(err) = session.set_parameter(assignment) {
+                            eprintln!("error: {err}");
+                        }
+                        continue;
+                    }
+                    if let Some(name) = line.trim().strip_prefix(":unset ") {
+                        session.unset_parameter(name);
+                        continue;
+                    }
+                }
                 let history = format!("{}{line}", buffer.source);
                 if let Some(source) = buffer.push_line(&line) {
                     editor

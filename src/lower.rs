@@ -38,6 +38,11 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     let mut bindings: HashMap<String, ir::Relation> = HashMap::new();
     let mut plans = Vec::new();
     let mut alias_counter = 0usize;
+    let parameters = crate::parameters::declarations(file)?;
+    let parameter_env = parameters
+        .into_iter()
+        .map(|p| (p.name.clone(), ast::Expr::Parameter(p)))
+        .collect::<HashMap<_, _>>();
 
     for item in &file.items {
         if let ast::Item::TypeDecl(decl) = item {
@@ -57,6 +62,13 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     // called regardless of their position in the file.
     for item in &file.items {
         if let ast::Item::Function(function) = item {
+            let mut function = function.clone();
+            let mut env = parameter_env.clone();
+            for param in &function.params {
+                env.remove(&param.name);
+            }
+            function.body =
+                expand_with_env(&function.body, &HashMap::new(), &mut Vec::new(), &env)?;
             if functions
                 .insert(function.name.clone(), function.clone())
                 .is_some()
@@ -144,7 +156,7 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
 
     for item in &file.items {
         match item {
-            ast::Item::Function(_) => {}
+            ast::Item::Function(_) | ast::Item::Parameter(_) => {}
             ast::Item::TypeDecl(decl) => match &decl.body {
                 ast::TypeDeclBody::Record(_) => {
                     let schema = lower_type_decl(decl, &enums, &variants, &aliases)?;
@@ -203,12 +215,13 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
                 }
             },
             ast::Item::Let(binding) => {
-                let value = expand_functions(&binding.value, &functions, &mut Vec::new())?;
+                let value =
+                    expand_with_env(&binding.value, &functions, &mut Vec::new(), &parameter_env)?;
                 let rel = lower_expr(&value, &types, &bindings, &variants, &mut alias_counter)?;
                 bindings.insert(binding.name.clone(), rel);
             }
             ast::Item::Expr(expr) => {
-                let expanded = expand_functions(expr, &functions, &mut Vec::new())?;
+                let expanded = expand_with_env(expr, &functions, &mut Vec::new(), &parameter_env)?;
                 let rel = lower_expr(&expanded, &types, &bindings, &variants, &mut alias_counter)?;
                 plans.push(rel);
             }
@@ -303,6 +316,7 @@ fn infer_function_expr(
 ) -> Result<ir::Type, String> {
     use ast::Expr as E;
     match expr {
+        E::Parameter(p) => Ok(p.ty.clone()),
         E::Ident(name) => params
             .get(name.as_str())
             .cloned()
@@ -392,10 +406,11 @@ fn infer_function_expr(
 
 /// Expand pure scalar function calls before relational lowering. This keeps the
 /// IR and SQL backend independent of source-level function declarations.
-fn expand_functions(
+fn expand_with_env(
     expr: &ast::Expr,
     functions: &HashMap<String, ast::FunctionDecl>,
     stack: &mut Vec<String>,
+    parameters: &HashMap<String, ast::Expr>,
 ) -> Result<ast::Expr, String> {
     fn go(
         expr: &ast::Expr,
@@ -620,14 +635,20 @@ fn expand_functions(
                 arms: arms
                     .iter()
                     .map(|a| {
+                        let mut arm_env = env.clone();
+                        if let ast::MatchPattern::Variant { fields, .. } = &a.pattern {
+                            for (_, binding) in fields {
+                                arm_env.remove(binding);
+                            }
+                        }
                         Ok(ast::MatchArm {
                             pattern: a.pattern.clone(),
                             guard: a
                                 .guard
                                 .as_ref()
-                                .map(|g| go(g, functions, stack, env).map(Box::new))
+                                .map(|g| go(g, functions, stack, &arm_env).map(Box::new))
                                 .transpose()?,
-                            value: go(&a.value, functions, stack, env)?,
+                            value: go(&a.value, functions, stack, &arm_env)?,
                         })
                     })
                     .collect::<Result<_, String>>()?,
@@ -639,7 +660,8 @@ fn expand_functions(
                     .map(|(n, v)| Ok((n.clone(), go(v, functions, stack, env)?)))
                     .collect::<Result<_, String>>()?,
             },
-            E::Ident(_)
+            E::Parameter(_)
+            | E::Ident(_)
             | E::String(_)
             | E::Int(_)
             | E::Decimal(_)
@@ -710,7 +732,7 @@ fn expand_functions(
         }
     }
 
-    go(expr, functions, stack, &HashMap::new())
+    go(expr, functions, stack, parameters)
 }
 
 fn is_function_value(expr: &ast::Expr, functions: &HashMap<String, ast::FunctionDecl>) -> bool {
@@ -1527,6 +1549,7 @@ fn lower_scalar_expr_with_bindings(
     bindings: &HashMap<String, ir::Expr>,
 ) -> Result<ir::Expr, String> {
     match expr {
+        ast::Expr::Parameter(p) => Ok(ir::Expr::Parameter(p.clone())),
         ast::Expr::ColumnRef(name) => resolve_unqualified_column(name, scope),
         ast::Expr::QualifiedColumn { relation, name } => {
             // Validate that the qualified column exists in scope.

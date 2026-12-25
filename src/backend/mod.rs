@@ -16,6 +16,26 @@ pub trait Backend {
     fn run(&self, sql: &str) -> Result<String, String>;
     fn emit_sql(&self, plan: &ir::Relation) -> Result<String, String>;
 
+    fn compile_query(
+        &self,
+        plan: &ir::Relation,
+    ) -> Result<crate::parameters::CompiledQuery, String> {
+        crate::parameters::CompiledQuery::from_plan(self.emit_sql(plan)?, plan)
+    }
+
+    /// Backends must opt into parameter binding; never fall back to interpolation.
+    fn run_query(
+        &self,
+        query: &crate::parameters::CompiledQuery,
+        bindings: &crate::parameters::Bindings,
+    ) -> Result<String, String> {
+        bindings.check(query)?;
+        if !query.parameters.is_empty() {
+            return Err("this backend does not support parameter binding".into());
+        }
+        self.run(&query.sql)
+    }
+
     /// Catalog type metadata only; implementations must not scan stored values.
     fn numeric_catalog(
         &self,
@@ -72,6 +92,14 @@ pub mod duckdb {
     }
 
     pub fn run(_path: &str, _sql: &str) -> Result<String, String> {
+        Err(UNAVAILABLE.to_string())
+    }
+
+    pub fn run_query(
+        _path: &str,
+        _query: &crate::parameters::CompiledQuery,
+        _bindings: &crate::parameters::Bindings,
+    ) -> Result<String, String> {
         Err(UNAVAILABLE.to_string())
     }
 }

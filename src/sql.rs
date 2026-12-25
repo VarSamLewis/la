@@ -11,9 +11,27 @@
 
 use crate::ir;
 
+/// Compile a value-free SQL template with its typed binding manifest.
+pub fn compile_query(relation: &ir::Relation) -> Result<crate::parameters::CompiledQuery, String> {
+    let query = shape_checked_query(relation)?;
+    let mut parameters = Vec::new();
+    query.visit_exprs(&mut |expr| {
+        if let ir::Expr::Parameter(p) = expr {
+            parameters.push(p.clone());
+        }
+    });
+    let mut sql = render_query(&query)?;
+    sql.push(';');
+    crate::parameters::CompiledQuery::new(sql, parameters)
+}
+
 /// Emit DuckDB SQL, checking target contracts even for standalone library use.
 /// Other dialects must provide their own Backend::emit_sql implementation.
 pub fn emit_sql(relation: &ir::Relation) -> Result<String, String> {
+    compile_query(relation).map(|query| query.sql)
+}
+
+fn shape_checked_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
     let relation = crate::numeric::lower_plan(relation)?;
     crate::backend::contracts::check_contracts(
         std::slice::from_ref(&relation),
@@ -25,9 +43,7 @@ pub fn emit_sql(relation: &ir::Relation) -> Result<String, String> {
     if matches!(query.select, SelectList::Wildcard) {
         query.select = SelectList::Items(visible_items(&relation, &query.from));
     }
-    let mut sql = render_query(&query)?;
-    sql.push(';');
-    Ok(sql)
+    Ok(query)
 }
 
 // ---------------------------------------------------------------------------
@@ -49,6 +65,29 @@ struct SqlQuery {
     having: Option<ir::Expr>,
     order_by: Vec<OrderItem>,
     limit: Option<usize>,
+}
+
+impl SqlQuery {
+    /// Collect from the shaped query, not discarded/replaced logical clauses.
+    fn visit_exprs(&self, visitor: &mut impl FnMut(&ir::Expr)) {
+        if let SelectList::Items(items) = &self.select {
+            for item in items {
+                item.expr.visit(visitor);
+            }
+        }
+        for expr in self
+            .where_clause
+            .iter()
+            .chain(&self.group_by)
+            .chain(self.having.iter())
+        {
+            expr.visit(visitor);
+        }
+        for item in &self.order_by {
+            item.expr.visit(visitor);
+        }
+        self.from.visit_exprs(visitor);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +120,25 @@ enum FromSource {
         query: Box<SqlQuery>,
         alias: String,
     },
+}
+
+impl FromSource {
+    fn visit_exprs(&self, visitor: &mut impl FnMut(&ir::Expr)) {
+        match self {
+            Self::Table { .. } => {}
+            Self::Join {
+                left,
+                right,
+                condition,
+                ..
+            } => {
+                left.visit_exprs(visitor);
+                right.visit_exprs(visitor);
+                condition.visit(visitor);
+            }
+            Self::Subquery { query, .. } => query.visit_exprs(visitor),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -550,6 +608,10 @@ fn render_order_item(item: &OrderItem) -> Result<String, String> {
 /// Render a scalar IR expression as SQL.
 fn render_expr(expr: &ir::Expr) -> Result<String, String> {
     match expr {
+        ir::Expr::Parameter(p) => {
+            p.validate()?;
+            Ok(format!("CAST({} AS {})", p.placeholder(), p.sql_type()?))
+        }
         ir::Expr::NumericCast { expr, target, .. } => Ok(format!(
             "CAST({} AS {})",
             render_expr(expr)?,

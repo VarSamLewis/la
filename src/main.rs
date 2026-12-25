@@ -141,6 +141,7 @@ fn main() {
             &source,
             parsed.db.as_deref().unwrap_or(":memory:"),
             parsed.native_adts,
+            &parsed.parameters,
         ),
         other => {
             eprintln!("unknown command: {other}");
@@ -168,7 +169,7 @@ const COMMAND_USAGE: &[(&str, &str)] = &[
     ),
     (
         "run",
-        "la [--verbose] run [--native-adts] <file.la> [--db <db.duckdb> | <db.duckdb>]",
+        "la [--verbose] run [--native-adts] [--param name=value] <file.la> [--db <db.duckdb> | <db.duckdb>]",
     ),
     (
         "repl",
@@ -193,6 +194,7 @@ fn print_usage() {
     println!("      --native-adts Use native DuckDB STRUCT columns (requires matching catalog)");
     println!("      --verbose    Enable debug-level diagnostic logs");
     println!("      --check      Check formatting without writing (fmt only)");
+    println!("      --param name=value  Bind a declared parameter (run only; repeatable)");
     println!("      --db <path>  DuckDB database; positional paths are also accepted");
     println!("                  Required by compile; run/repl default to empty :memory:");
 }
@@ -207,6 +209,7 @@ fn print_usage_to_stderr() {
 
 /// Parsed CLI arguments.
 struct Args {
+    parameters: Vec<(String, String)>,
     command: String,
     path: String,
     show_ast: bool,
@@ -231,6 +234,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     // Shorthand: `la file.la` behaves like `la parse file.la`.
     if args.len() == 1 && args[0].ends_with(".la") {
         return Ok(Args {
+            parameters: Vec::new(),
             command: "parse".to_string(),
             path: args[0].clone(),
             show_ast: false,
@@ -253,10 +257,21 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut db = None;
     let mut native_adts = false;
     let mut path: Option<String> = None;
+    let mut parameters = Vec::new();
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--param" => {
+                i += 1;
+                let value = args.get(i).ok_or("--param requires name=value")?;
+                let (name, value) = la::parameters::assignment(value)?;
+                if parameters.iter().any(|(existing, _)| existing == &name) {
+                    return Err(format!("duplicate parameter value `{name}`"));
+                }
+                parameters.push((name, value));
+                i += 1;
+            }
             "--check" => {
                 check_format = true;
                 i += 1;
@@ -315,6 +330,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     };
 
     // Validate flag/command combinations.
+    if !parameters.is_empty() && command != "run" {
+        return Err("--param is only supported by `la run`".into());
+    }
     if check_format && command != "fmt" {
         return Err("--check is only supported by `la fmt`".into());
     }
@@ -339,6 +357,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
 
     Ok(Args {
+        parameters,
         command,
         path,
         show_ast,
@@ -380,7 +399,10 @@ fn compile_source(
     db_path: &str,
     native_adts: bool,
     command: &str,
-) -> Vec<String> {
+) -> (
+    Vec<la::parameters::CompiledQuery>,
+    Vec<la::parameters::Parameter>,
+) {
     // Run backend-independent parse checks (1-4).
     let result = match la::check::check_source(source, print_check_event) {
         Ok(result) => result,
@@ -438,10 +460,10 @@ fn compile_source(
     });
     let mut sqls = Vec::new();
     for (idx, plan) in plans.iter().enumerate() {
-        match la::sql::emit_sql(plan) {
-            Ok(sql) => {
-                log::debug!("emitted SQL for query {}:\n{}", idx + 1, sql);
-                sqls.push(sql);
+        match la::sql::compile_query(plan) {
+            Ok(query) => {
+                log::debug!("emitted SQL for query {}:\n{}", idx + 1, query.sql);
+                sqls.push(query);
             }
             Err(err) => {
                 let msg = if plans.len() > 1 {
@@ -467,18 +489,21 @@ fn compile_source(
         status: StepStatus::Ok,
     });
 
-    sqls
+    (sqls, result.parameters)
 }
 
 /// Handle `la compile`.
 fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
     println!("Compiling {path}");
-    let sqls = compile_source(path, source, db_path, native_adts, "compile");
+    let (queries, _) = compile_source(path, source, db_path, native_adts, "compile");
+    let sqls = queries.iter().map(|q| q.sql.clone()).collect::<Vec<_>>();
 
     let sql_artifact = match write_sql_artifact(path, &sqls) {
         Ok(path) => path,
         Err(err) => artifact_failure(path, "compile", err),
     };
+    write_parameter_artifact(path, &queries)
+        .unwrap_or_else(|err| artifact_failure(path, "compile", err));
 
     println!();
     println!("== SQL ==");
@@ -518,9 +543,23 @@ fn check_backend_contracts(path: &str, db_path: &str, plans: &[la::ir::Relation]
 }
 
 /// Handle `la run`.
-fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
+fn cmd_run(
+    path: &str,
+    source: &str,
+    db_path: &str,
+    native_adts: bool,
+    supplied: &[(String, String)],
+) {
     println!("Running {path}");
-    let sqls = compile_source(path, source, db_path, native_adts, "run");
+    let (queries, parameters) = compile_source(path, source, db_path, native_adts, "run");
+    let bindings =
+        la::parameters::Bindings::parse(&parameters, &queries, supplied).unwrap_or_else(|err| {
+            eprintln!("{path}: run failed\nerror: [parameters] {err}");
+            process::exit(1);
+        });
+    let sqls = queries.iter().map(|q| q.sql.clone()).collect::<Vec<_>>();
+    write_parameter_artifact(path, &queries)
+        .unwrap_or_else(|err| artifact_failure(path, "run", err));
 
     match write_sql_artifact(path, &sqls) {
         Ok(_) => {}
@@ -534,8 +573,8 @@ fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
         status: StepStatus::Running,
     });
     let mut outputs = Vec::new();
-    for (idx, sql) in sqls.iter().enumerate() {
-        match la::backend::duckdb::run(db_path, sql) {
+    for (idx, query) in queries.iter().enumerate() {
+        match la::backend::duckdb::run_query(db_path, query, &bindings) {
             Ok(output) => {
                 log::debug!("executed query {} successfully", idx + 1);
                 outputs.push(output);
@@ -583,6 +622,19 @@ fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
 /// Write generated SQL to the standard build artifact directory.
 fn write_sql_artifact(source_path: &str, sqls: &[String]) -> Result<std::path::PathBuf, String> {
     write_artifact(source_path, "sql", &sqls.join("\n\n"))
+}
+
+fn write_parameter_artifact(
+    source_path: &str,
+    queries: &[la::parameters::CompiledQuery],
+) -> Result<(), String> {
+    let mut manifest = String::from("query\tplaceholder\tname\ttype\n");
+    for (index, query) in queries.iter().enumerate() {
+        for line in query.manifest().lines() {
+            manifest.push_str(&format!("{}\t{line}\n", index + 1));
+        }
+    }
+    write_artifact(source_path, "params.tsv", &manifest).map(|_| ())
 }
 
 /// Create `target/` when necessary and write a file named from the La source.

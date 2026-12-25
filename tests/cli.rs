@@ -56,6 +56,101 @@ fn invalid_arguments_return_usage_error() {
 }
 
 #[test]
+fn parameter_flags_are_run_only_and_require_unique_assignments() {
+    for args in [
+        vec!["run", "query.la", "--param"],
+        vec!["run", "query.la", "--param", "missing-equals"],
+        vec!["run", "query.la", "--param", "=value"],
+        vec!["run", "query.la", "--param", "x=1", "--param", "x=2"],
+        vec!["parse", "query.la", "--param", "x=1"],
+        vec!["compile", "query.la", "--db", ":memory:", "--param", "x=1"],
+        vec!["repl", "--param", "x=1"],
+    ] {
+        let output = la().args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[cfg(feature = "duckdb-backend")]
+#[test]
+fn parameterized_cli_compiles_without_values_and_runs_with_separate_bindings() {
+    let directory = std::path::PathBuf::from("/tmp/opencode")
+        .join(format!("la-parameters-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let database = directory.join("data.duckdb");
+    let source = directory.join("query.la");
+    {
+        let connection = duckdb::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE OR REPLACE TABLE rows(n BIGINT); INSERT INTO rows VALUES (1), (2)",
+            )
+            .unwrap();
+    }
+    std::fs::write(&source, "param minimum: Int\ntype Row = { n: Int }\ntable<Row>(\"rows\") |> filter(.n >= minimum)\n").unwrap();
+    let invoke = |command: &str, values: &[&str]| {
+        la().current_dir(&directory)
+            .arg(command)
+            .arg(&source)
+            .arg("--db")
+            .arg(&database)
+            .args(values)
+            .output()
+            .unwrap()
+    };
+    let parsed = la().args(["parse"]).arg(&source).output().unwrap();
+    assert!(
+        parsed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&parsed.stderr)
+    );
+    let compiled = invoke("compile", &[]);
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let sql = std::fs::read_to_string(directory.join("target/query.sql")).unwrap();
+    let manifest = std::fs::read_to_string(directory.join("target/query.params.tsv")).unwrap();
+    assert!(sql.contains("$la_minimum"));
+    assert!(manifest.contains("1\t$la_minimum\tminimum\tInt"));
+    for minimum in ["minimum=1", "minimum=2"] {
+        let output = invoke("run", &["--param", minimum]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("│ 2"), "{stdout}");
+        if minimum == "minimum=2" {
+            assert!(!stdout.contains("│ 1"), "{stdout}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(directory.join("target/query.sql")).unwrap(),
+            sql
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.join("target/query.params.tsv")).unwrap(),
+            manifest
+        );
+    }
+    let missing = invoke("run", &[]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing parameter `minimum`"));
+    let invalid = invoke("run", &["--param", "minimum=private-value"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("private-value"));
+    assert!(!String::from_utf8_lossy(&invalid.stdout).contains("private-value"));
+
+    std::fs::write(&source, "param a: Int\nparam b: Int\ntype Row = { n: Int }\ntable<Row>(\"rows\") |> select { n = .n + a }\ntable<Row>(\"rows\") |> select { n = b }\n").unwrap();
+    let missing_later = invoke("run", &["--param", "a=9223372036854775807"]);
+    let stderr = String::from_utf8_lossy(&missing_later.stderr);
+    assert!(stderr.contains("missing parameter `b`"), "{stderr}");
+    assert!(!stderr.contains("overflow"), "{stderr}");
+}
+
+#[test]
 fn every_command_has_consistent_help_and_rejects_duplicate_databases() {
     for command in ["parse", "fmt", "compile", "run", "repl"] {
         let output = la()

@@ -9,6 +9,6 @@ let sales = table<Sale>("SALES")
 
 -- Return the four highest-value sales.
 sales
-    |> select { SALE_ID = .SALE_ID, CUSTOMER_ID = .CUSTOMER_ID, AMOUNT = .AMOUNT }
-    |> order_by(desc(.AMOUNT))
-    |> limit(4)
+|> select { SALE_ID = .SALE_ID, CUSTOMER_ID = .CUSTOMER_ID, AMOUNT = .AMOUNT }
+|> order_by(desc(.AMOUNT))
+|> limit(4)

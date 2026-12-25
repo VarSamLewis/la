@@ -8,11 +8,11 @@ You need the DuckDB command-line program downloaded and available in your
 terminal. Open a terminal and start DuckDB with a filename:
 
 ```sh
-duckdb.exe tutorial.duckdb
+duckdb tutorial.duckdb
 ```
 
 DuckDB opens that database file, creating it if it does not exist. At the DuckDB
-prompt, create the customer table and add a couple of rows:
+prompt, create the customer table and add three rows (Mina has no sales):
 
 ```sql
 CREATE TABLE CUSTOMER (
@@ -22,7 +22,8 @@ CREATE TABLE CUSTOMER (
 
 INSERT INTO CUSTOMER VALUES
     (1, 'Ada'),
-    (2, 'Linus');
+    (2, 'Linus'),
+    (3, 'Mina');
 ```
 
 Now create the sales table and add sample sales:
@@ -49,5 +50,5 @@ Exit DuckDB:
 The `tutorial.duckdb` file now contains both tables. Keep it in the same
 directory when a later tutorial asks you to use it. For example, the
 [hello-world tutorial](hello-world.md) describes a query over `CUSTOMER`, and
-the [reusable-filter guide](../how-to/filter-with-a-function.md) demonstrates a
+the [reusable-functions guide](../how-to/write-reusable-functions.md) demonstrates a
 filter over `SALES`.

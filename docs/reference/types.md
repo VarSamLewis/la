@@ -180,15 +180,16 @@ type Invoice = {
 ```
 
 Enum variants are closed: a match must cover every variant, or end with an
-unguarded wildcard arm. DuckDB stores enum values using supported textual or
-enum-like representations as described in [lowering](../internal/lowering.md).
+unguarded wildcard arm. Portable tags use textual columns; compatible native
+STRUCT tags can also use DuckDB ENUM fields. See the
+[storage guide](../how-to/use-native-adts.md).
 
 ### Payload ADTs
 
 ```la
 type Payment =
-    Card { last4: String }
-    | BankTransfer { reference: String }
+Card { last4: String }
+| BankTransfer { reference: String }
 
 type Receipt = {
     ID: Int,
@@ -203,7 +204,22 @@ cover a variant. A wildcard arm, when present, must be last.
 
 Table ADTs are normally represented by flattened physical columns. Compatible
 DuckDB native `STRUCT` columns may be used automatically; `--native-adts`
-requires that representation. See [physical lowering](../internal/lowering.md).
+requires that representation. See the [storage guide](../how-to/use-native-adts.md).
+
+### ADT value invariants
+
+- A present tag selects exactly one declared variant and is non-null.
+- Required active payloads are present; explicitly nullable payloads may be NULL.
+- Inactive variant payloads are NULL. Unit variants need only a tag.
+- A missing nullable ADT has a NULL tag and all payloads NULL, or a native NULL
+  STRUCT. Unknown tags, missing required active payloads, and populated inactive
+  payloads are invalid.
+
+Constructors check names and payload types at compilation. Matching stored ADTs
+emits SQL-side validity checks when evaluated; it is not a whole-table validation
+scan and does not validate unrelated non-null scalar declarations. A null or
+wildcard arm does not conceal malformed present ADTs. Physical naming/setup is
+documented in the [storage guide](../how-to/use-native-adts.md).
 
 ### Matching nullable ADTs
 
@@ -242,22 +258,44 @@ storage also accepts a NULL `STRUCT` or an all-null tag/payload layout as missin
 Unknown tags, missing required active payloads, and populated inactive payloads
 remain errors, even when the match uses `null` or `_`.
 
-## Type constraints and business rules
+## Function parameter and result types
 
-The current compiler has **no refinement/domain predicate syntax**. For
-example, this is not currently valid La:
+| Form | Accepted meaning |
+| --- | --- |
+| `x: Int`, `Decimal`, `Float`, `Bool`, or `String` | Built-in scalar parameter. Add `?` for a nullable parameter. |
+| `rows: Table<Row>` | Relation checked against the declared named record `Row`, including field types/nullability. |
+| `transform: Function` | Compile-time function/lambda argument, specialized at the call site. Not a runtime SQL value or a parameterized function-signature type. |
+| `rows` (no annotation) | Inferred structural input of a relational function; fields are checked per call site. Not a general untyped scalar parameter. |
 
-```text
-type RoundScore = Int where value <= 10
+Scalar return annotations use the built-in scalar names (including nullable
+forms), or are inferred if omitted. A relational function with a named
+`Table<Row>` input must declare a `Table<Row>` result contract (which can name
+a different record type for a projection). Its body must be a pipeline starting
+with its first input parameter. An unannotated structural relational input can
+retain the inferred output schema without a named result annotation.
+
+```la
+type Sale = { id: Int, amount: Decimal }
+
+fn positive(rows: Table<Sale>) -> Table<Sale> =
+rows |> filter(.amount > 0)
+
+fn apply(f: Function, x: Int) -> Int = f(x)
+fn increment(x: Int) -> Int = x + 1
+
+table<Sale>("SALES")
+|> positive
+|> select { id = apply(increment, .id) }
 ```
 
-The design direction is to express a domain predicate with the same La
-expression/query language used elsewhere, rather than inventing a separate
-SQL-only constraint language. For example, a future type could state that a
-round score is at most 10 and compile that predicate to SQL where supported.
-This is a roadmap item, not implemented behavior. Since La currently compiles
-queries rather than DDL, declaring a type does not add a `CHECK` constraint to
-an existing table. See [the plan](../internal/plan.md#type-constraints-and-sql-enforcement-roadmap).
+`Function` arguments can be statically supplied functions, lambdas, or closures.
+Specialization checks their concrete uses; they cannot escape as data. There is
+no `Function?`, function-valued return annotation, or general generic function
+type syntax. Current scalar signature annotations accept built-in scalar types,
+not user-defined ADT/alias names; aliases and ADTs remain supported in schema
+declarations. Nullable arguments cannot flow into non-null parameters without
+handling absence. Recursive return-annotation and compile-time evaluation rules
+are described in [function syntax](syntax.md#calls-and-functions).
 
 ## Structural typing and inference
 
@@ -266,7 +304,7 @@ each call site:
 
 ```la
 fn positive_amount(rows) =
-    rows |> filter(.AMOUNT > 0)
+rows |> filter(.AMOUNT > 0)
 
 table<Sale>("SALES") |> positive_amount
 table<Refund>("REFUNDS") |> positive_amount
@@ -284,5 +322,8 @@ own output schema.
 - No runtime guarantee that physical data is non-null when a field is declared
   non-nullable; declarations are trusted input contracts.
 - No user-defined refinement predicates or generated table constraints.
-- Records primarily describe table rows and projection results; arbitrary
-  first-class record values are limited.
+- Records are accepted as schemas and named select/map/aggregate bodies, not
+  general scalar record values. ADT constructors have their own named payload syntax.
+
+Deferred type features and enforcement ideas belong in the
+[roadmap](../explanation/roadmap.md), not the current type specification.

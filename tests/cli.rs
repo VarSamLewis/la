@@ -56,6 +56,85 @@ fn invalid_arguments_return_usage_error() {
 }
 
 #[test]
+fn every_command_has_consistent_help_and_rejects_duplicate_databases() {
+    for command in ["parse", "fmt", "compile", "run", "repl"] {
+        let output = la()
+            .args(["--verbose", command, "--help"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(help.contains(command), "{help}");
+        if matches!(command, "compile" | "run" | "repl") {
+            assert!(
+                help.contains("--native-adts") && help.contains("--db"),
+                "{help}"
+            );
+        }
+    }
+    for args in [
+        vec!["repl", "--db", "a", "b"],
+        vec!["repl", "a", "--db", "b"],
+        vec!["run", "query.la", "--db", "a", "--db", "b"],
+        vec!["compile", "query.la", "a", "--db", "b"],
+        vec!["repl", "--db", "--native-adts"],
+        vec!["compile", "query.la"],
+    ] {
+        let output = la().args(&args).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[cfg(feature = "duckdb-backend")]
+#[test]
+fn repl_database_forms_and_flags_reach_the_shared_parser() {
+    let path = std::env::temp_dir().join(format!("la-repl-args-{}.duckdb", std::process::id()));
+    {
+        let conn = duckdb::Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE rows(id INT); INSERT INTO rows VALUES (7)")
+            .unwrap();
+    }
+    for named in [true, false] {
+        let mut command = la();
+        command.args(["repl", "--native-adts", "--verbose"]);
+        if named {
+            command.arg("--db");
+        }
+        let mut child = command
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"type Row = { id: Int };\ntable<Row>(\"rows\");\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains('7'));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("[DEBUG]") && !stderr.contains("REPL error"),
+            "{stderr}"
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn formatter_checks_without_writing_and_parse_accepts_noncanonical_style() {
     let path = std::env::temp_dir().join(format!("la-format-{}.la", std::process::id()));
     let source = "type Row = {\n\tid: Int\n}\ntable<Row>(\"rows\") |> project { value = .id }  ";

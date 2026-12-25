@@ -65,7 +65,10 @@ function makeRenderer(source: string): typeof marked {
       return `<a href="#${encodeURIComponent(source)}%23${encodeURIComponent(href.slice(1))}">${text}</a>`;
     }
     const localTarget = targetFromHref(href, source);
-    const safeHref = localTarget ? pageHref(localTarget) : href;
+    const fragment = href.split("#")[1];
+    const safeHref = localTarget
+      ? `${pageHref(localTarget)}${fragment ? `%23${encodeURIComponent(fragment)}` : ""}`
+      : href;
     const attrs = localTarget ? "" : ' target="_blank" rel="noreferrer"';
     const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
     return `<a href="${escapeAttribute(safeHref)}"${titleAttr}${attrs}>${text}</a>`;
@@ -84,7 +87,8 @@ function renderNav(filter = ""): void {
   const normalized = filter.trim().toLowerCase();
   const visible = docs.filter((doc) => `${doc.title} ${doc.path}`.toLowerCase().includes(normalized));
   const groups = [
-    ["Start here", ["index.md", "tutorial/hello-world.md"]],
+    ["Start here", ["index.md"]],
+    ["Tutorials", visible.filter((doc) => doc.path.startsWith("tutorial/")).map((doc) => doc.path)],
     ["How-to guides", visible.filter((doc) => doc.path.startsWith("how-to/")).map((doc) => doc.path)],
     ["Explanation", visible.filter((doc) => doc.path.startsWith("explanation/")).map((doc) => doc.path)],
     ["Reference", visible.filter((doc) => doc.path.startsWith("reference/")).map((doc) => doc.path)],
@@ -126,7 +130,8 @@ async function initDuckDB(): Promise<void> {
     await connection.query("CREATE TABLE CUSTOMER (CUSTOMER_ID INTEGER, NAME VARCHAR)");
     await connection.query(`INSERT INTO CUSTOMER VALUES
       (1, 'Ada'),
-      (2, 'Linus')`);
+      (2, 'Linus'),
+      (3, 'Mina')`);
     await connection.query("CREATE TABLE SALES (SALE_ID INTEGER, CUSTOMER_ID INTEGER, AMOUNT DECIMAL(10, 2))");
     await connection.query(`INSERT INTO SALES VALUES
       (1, 1, 18.50),

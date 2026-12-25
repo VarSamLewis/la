@@ -1,6 +1,6 @@
 -- One inferred row-polymorphic filter works with two declared row shapes.
 fn positive_amount(rows) =
-    rows |> filter(.AMOUNT > 0)
+rows |> filter(.AMOUNT > 0)
 
 type DetailedSale = {
     SALE_ID: Int,
@@ -16,9 +16,9 @@ let detailed_sales = table<DetailedSale>("SALES")
 let amounts = table<AmountOnly>("SALES")
 
 detailed_sales
-    |> positive_amount
-    |> select { SALE_ID = .SALE_ID, CUSTOMER_ID = .CUSTOMER_ID, AMOUNT = .AMOUNT }
+|> positive_amount
+|> select { SALE_ID = .SALE_ID, CUSTOMER_ID = .CUSTOMER_ID, AMOUNT = .AMOUNT }
 
 amounts
-    |> positive_amount
-    |> select { AMOUNT = .AMOUNT }
+|> positive_amount
+|> select { AMOUNT = .AMOUNT }

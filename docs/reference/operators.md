@@ -54,8 +54,8 @@ table<Sale>("SALES")
 |> filter(.AMOUNT > 0 and .STATUS != null)
 ```
 
-`having(predicate)` is also accepted and is used for filtering aggregate
-results where applicable. SQL three-valued logic applies to nullable values.
+`having(predicate)` is also accepted as an alias at the same pipeline position.
+SQL three-valued logic applies to nullable values.
 
 ## Projection
 
@@ -72,9 +72,9 @@ results where applicable. SQL three-valued logic applies to nullable values.
 
 ```la
 |> map(sale -> {
-    SALE_ID = sale.ID,
-    TOTAL = sale.AMOUNT + sale.TAX
-})
+        SALE_ID = sale.ID,
+        TOTAL = sale.AMOUNT + sale.TAX
+    })
 ```
 
 Projection output consists of the fields listed in its body; it does not
@@ -125,7 +125,8 @@ table<Sale>("SALES")
 ```
 
 Supported aggregate calls are `count()` / `count(expr)`, `sum(expr)`,
-`avg(expr)`, `min(expr)`, and `max(expr)`, subject to type/arity validation.
+`avg(expr)`, `min(expr)`, and `max(expr)`. Except for zero-argument `count()`,
+each takes exactly one expression.
 Numeric aggregates accept `Int`, `Decimal`, and `Float`, including nullable
 arguments. `count` returns non-null `Int`; `sum`, `min`, and `max` retain the
 input numeric family and return a nullable type. `avg` returns `Float?`.
@@ -177,19 +178,19 @@ may choose any of the tied rows at its cutoff; add a unique tie-breaker such as
 `order_by(desc(.score), .id)` for deterministic selection when `.id` is unique.
 La does not infer uniqueness or add implicit tie-breakers.
 
-`limit` takes a non-negative integer literal. `distinct()` removes duplicate
+`limit` takes a positive integer literal (zero is rejected). `distinct()` removes duplicate
 output rows.
 
 ## Composition with functions
 
 Named relational functions can be used as pipeline steps and are expanded into
 the caller's plan. Functions with untyped row parameters infer structural field
-requirements per call site. Scalar functions and higher-order function values
-are statically inlined/specialized; they are not database UDFs and cannot escape
-as query data.
+requirements per call site. See [function parameter/result types](types.md#function-parameter-and-result-types)
+for scalar and higher-order contracts.
 
 ## SQL behavior
 
 The compiler targets DuckDB. It prioritizes correct query meaning over pretty
-SQL; composed pipelines may generate nested subqueries. Database execution,
-catalog behavior, and SQL NULL semantics remain those of DuckDB.
+SQL; composed pipelines may generate nested subqueries. Execution is delegated
+to DuckDB, but the adapter must preserve La's specified semantics or reject the
+query with a reason. See [overview and scope](../explanation/overview.md).

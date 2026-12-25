@@ -37,31 +37,6 @@ fn main() {
     // Collect command-line arguments, skipping argv[0] (the program name).
     let args: Vec<String> = env::args().skip(1).collect();
 
-    if args.len() == 2 && args[0] == "fmt" && matches!(args[1].as_str(), "--help" | "-h") {
-        println!(
-            "usage: la fmt [--check] <file.la>\n\nFormat source in place; --check checks without writing."
-        );
-        return;
-    }
-
-    if args.first().is_some_and(|arg| arg == "repl") {
-        let rest = &args[1..];
-        if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
-            println!("usage: la repl [database.duckdb]");
-            return;
-        }
-        if rest.len() > 1 {
-            eprintln!("usage: la repl [database.duckdb]");
-            process::exit(2);
-        }
-        let database = rest.first().map(String::as_str).unwrap_or(":memory:");
-        if let Err(err) = la::repl::run(database, false) {
-            eprintln!("REPL error: {err}");
-            process::exit(1);
-        }
-        return;
-    }
-
     // Handle informational flags before requiring a command or source file.
     // These flags intentionally work on their own, like conventional CLI tools.
     let informational_args = args
@@ -80,6 +55,22 @@ fn main() {
             }
             _ => {}
         }
+    }
+
+    if let Some((_, usage)) = COMMAND_USAGE.iter().find(|(command, _)| {
+        informational_args
+            .first()
+            .is_some_and(|arg| arg.as_str() == *command)
+    }) && informational_args
+        .iter()
+        .skip(1)
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
+        println!("usage: {usage}");
+        if informational_args[0].as_str() == "fmt" {
+            println!("\nFormat source in place; --check checks without writing.");
+        }
+        return;
     }
 
     let parsed = match parse_args(&args) {
@@ -168,6 +159,23 @@ fn init_logging(verbose: bool) {
 }
 
 /// Print command usage and available informational flags.
+const COMMAND_USAGE: &[(&str, &str)] = &[
+    ("parse", "la [--verbose] parse [--show] <file.la>"),
+    ("fmt", "la [--verbose] fmt [--check] <file.la>"),
+    (
+        "compile",
+        "la [--verbose] compile [--native-adts] <file.la> (--db <db.duckdb> | <db.duckdb>)",
+    ),
+    (
+        "run",
+        "la [--verbose] run [--native-adts] <file.la> [--db <db.duckdb> | <db.duckdb>]",
+    ),
+    (
+        "repl",
+        "la [--verbose] repl [--native-adts] [--db <db.duckdb> | <db.duckdb>]",
+    ),
+];
+
 fn print_usage() {
     println!(
         "La v{} — functional query language",
@@ -175,11 +183,9 @@ fn print_usage() {
     );
     println!();
     println!("usage:");
-    println!("  la [--verbose] parse [--show] <file.la>");
-    println!("  la [--verbose] fmt [--check] <file.la>");
-    println!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
-    println!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
-    println!("  la [--verbose] repl [--native-adts] [--db <db.duckdb>]");
+    for (_, usage) in COMMAND_USAGE {
+        println!("  {usage}");
+    }
     println!();
     println!("options:");
     println!("  -h, --help       Print this help message");
@@ -187,16 +193,16 @@ fn print_usage() {
     println!("      --native-adts Use native DuckDB STRUCT columns (requires matching catalog)");
     println!("      --verbose    Enable debug-level diagnostic logs");
     println!("      --check      Check formatting without writing (fmt only)");
+    println!("      --db <path>  DuckDB database; positional paths are also accepted");
+    println!("                  Required by compile; run/repl default to empty :memory:");
 }
 
 /// Print command usage to stderr for argument errors.
 fn print_usage_to_stderr() {
     eprintln!("usage:");
-    eprintln!("  la [--verbose] parse [--show] <file.la>");
-    eprintln!("  la [--verbose] fmt [--check] <file.la>");
-    eprintln!("  la [--verbose] compile [--native-adts] --db <db.duckdb> <file.la>");
-    eprintln!("  la [--verbose] run [--native-adts] <file.la> [db.duckdb]");
-    eprintln!("  la [--verbose] repl [--native-adts] [--db <db.duckdb>]");
+    for (_, usage) in COMMAND_USAGE {
+        eprintln!("  {usage}");
+    }
 }
 
 /// Parsed CLI arguments.
@@ -264,10 +270,19 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 i += 1;
             }
             "--db" => {
+                if db.is_some() {
+                    return Err(
+                        "database specified more than once; use either --db or a positional path"
+                            .into(),
+                    );
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("--db requires a database path".to_string());
                 };
+                if val.starts_with('-') {
+                    return Err("--db requires a database path, not another flag".into());
+                }
                 db = Some(val.clone());
                 i += 1;
             }
@@ -276,9 +291,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             }
             arg => {
                 if command == "repl" {
-                    return Err(format!("unexpected argument: {arg}; use --db <database>"));
-                }
-                if path.is_none() {
+                    if db.is_some() {
+                        return Err("database specified more than once; use either --db or a positional path".into());
+                    }
+                    db = Some(arg.to_string());
+                } else if path.is_none() {
                     path = Some(arg.to_string());
                 } else if (command == "run" || command == "compile") && db.is_none() {
                     // Back-compat/ergonomics: `la run/compile file.la db.duckdb`
@@ -747,7 +764,13 @@ mod tests {
         assert!(args.native_adts);
         assert!(args.verbose);
         assert!(parse_args(&["repl".into(), "--show".into()]).is_err());
-        assert!(parse_args(&["repl".into(), "file.la".into()]).is_err());
+        assert_eq!(
+            parse_args(&["repl".into(), "test.duckdb".into()])
+                .unwrap()
+                .db
+                .as_deref(),
+            Some("test.duckdb")
+        );
         assert!(parse_args(&["repl".into(), "--db".into()]).is_err());
     }
 }

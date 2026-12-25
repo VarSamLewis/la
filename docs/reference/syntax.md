@@ -158,14 +158,14 @@ scalar functions have a single expression body:
 
 ```la
 fn classify(amount: Decimal) -> String =
-    if amount >= 1000 then "high" else "regular"
+if amount >= 1000 then "high" else "regular"
 ```
 
-Function calls are expanded at compile time, not registered as SQL UDFs.
-Nullable scalar parameters and return types use `?`, just like schema fields.
-Nullable arguments cannot be passed to non-null parameters without handling
-missing values (for example, with `coalesce`).
-Constant recursion may be evaluated at compile time; recursive calls depending
+Function calls are expanded into the caller's query. See
+[function parameter/result types](types.md#function-parameter-and-result-types)
+for `Function`, `Table<Row>`, structural inputs, and nullable signature contracts.
+Recursive functions require an explicit result annotation. Constant recursion
+may be evaluated at compile time; recursive calls depending
 on row data are rejected. `Function` parameters support statically supplied
 named functions and lambdas; function values cannot be stored as runtime data.
 
@@ -209,17 +209,34 @@ not execute until `la run` or another explicit execution boundary.
 
 ## Type and business predicates
 
-No type-level business predicate syntax is implemented yet. The intended
-direction is for such a predicate to reuse ordinary La query expressions, not
-introduce a separate constraint language. For example, `score <= 10` would be
-written using the same comparison expression as a filter. Database `CHECK`
-generation or validation at data boundaries is future work; a type declaration
-currently does not enforce this predicate. See the
-[type-constraint roadmap](../internal/plan.md#type-constraints-and-sql-enforcement-roadmap).
+There is no type-level business predicate syntax. Write business predicates as
+ordinary query expressions, such as `filter(.score <= 10)`. Deferred refinements
+and data-enforcement designs are listed in the [roadmap](../explanation/roadmap.md).
 
 ## Errors and limitations
 
 The compiler reports syntax, name/schema, type/shape, and catalog errors before
 execution where possible. Ambiguous unqualified fields, unknown columns,
 unsupported scalar types, invalid function arities, and non-exhaustive matches
-are rejected. For current implementation boundaries see [status](../internal/status.md).
+are rejected. For current boundaries see [overview and scope](../explanation/overview.md).
+
+## Glossary
+
+| Term | Meaning in La |
+| --- | --- |
+| AST | Abstract syntax tree: parsed declarations and expressions, before type/shape lowering. |
+| Lowering | Translating a high-level representation into a more explicit one, such as source into a typed query plan or arithmetic into checked operations. |
+| IR | Intermediate representation: the typed relational plan between parsing and SQL emission. |
+| Logical schema | Query-visible field names, types, and nullability, independent of storage layout. |
+| Physical schema | Actual database columns/types, including ADT storage layout. |
+| Catalog | Metadata about existing tables/columns/types; reading it is not a scan of all stored values. |
+| Backend/adapter | Integration that checks an engine's capabilities, emits compatible SQL, and handles database access. Only DuckDB is implemented today. |
+| Semantic contract | An observable guarantee, such as checked overflow or NULL ordering, that an adapter must preserve or reject with a reason. |
+| ADT | Algebraic data type: a closed choice among variants, optionally with named payloads. |
+| Tag/discriminator | The value identifying an ADT's selected variant, separate from its payload. |
+| Flattened/portable representation | ADT storage using a tag and separate variant/payload columns. "Portable" describes the layout, not support for every engine. |
+| Native representation | A backend-specific layout, currently compatible DuckDB STRUCT columns, preserving the logical ADT semantics. |
+| Inlining/specialization | Expanding a function/lambda into its caller at compilation, rather than storing runtime function values or installing SQL UDFs. |
+| Deferred query | A binding/function result describing a plan; naming it does not execute or materialize it. |
+| Null extension | A left join's NULL right-side values for unmatched left rows. |
+| Execution/materialization boundary | A point at which a plan is executed and results obtained, such as `run` or a REPL query. |

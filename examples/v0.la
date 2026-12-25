@@ -16,10 +16,10 @@ let sales = table<Sale>("SALES")
 
 -- The left join keeps customers without matching sales; avg is NULL for them.
 customers
-    |> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
-    |> group_by(c.CUSTOMER_ID)
-    |> aggregate {
-        SALE_COUNT = count(.SALE_ID),
-        AVG_AMOUNT = avg(.AMOUNT),
-        TOTAL_AMOUNT = sum(.AMOUNT)
-    }
+|> left_join(sales, (c, s) -> c.CUSTOMER_ID == s.CUSTOMER_ID)
+|> group_by(c.CUSTOMER_ID)
+|> aggregate {
+    SALE_COUNT = count(.SALE_ID),
+    AVG_AMOUNT = avg(.AMOUNT),
+    TOTAL_AMOUNT = sum(.AMOUNT)
+}

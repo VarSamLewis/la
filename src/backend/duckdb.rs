@@ -111,14 +111,7 @@ fn optimize_native_adt_plans_with_backend(
                     group: group.clone(),
                 });
                 for field in &group.fields {
-                    let suffix = if field
-                        .name
-                        .eq_ignore_ascii_case(&format!("{}_TAG", group.prefix))
-                    {
-                        "tag".to_string()
-                    } else {
-                        field.name[group.prefix.len() + 1..].to_ascii_lowercase()
-                    };
+                    let suffix = relative_field_name(&group.prefix, field);
                     rewrites.push(ColumnRewrite {
                         relation: field.relation.clone(),
                         old_name: field.name.clone(),

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::ast;
 use crate::ir;
+use crate::physical::upper_snake;
 use crate::typing::infer_expr_type;
 
 #[derive(Clone)]
@@ -2317,26 +2318,6 @@ fn resolved_constructor_value(expr: &ir::Expr) -> Option<&ir::Expr> {
         }
         _ => None,
     }
-}
-
-fn upper_snake(name: &str) -> String {
-    let mut result = String::new();
-    let chars = name.chars().collect::<Vec<_>>();
-    for (index, ch) in chars.iter().enumerate() {
-        if ch.is_ascii_uppercase()
-            && index > 0
-            && (chars[index - 1].is_ascii_lowercase()
-                || (chars[index - 1].is_ascii_uppercase()
-                    && chars
-                        .get(index + 1)
-                        .is_some_and(|next| next.is_ascii_lowercase())))
-            && !result.ends_with('_')
-        {
-            result.push('_');
-        }
-        result.push(ch.to_ascii_uppercase());
-    }
-    result
 }
 
 /// Resolve an unqualified column reference like `.CUSTOMER_ID`.

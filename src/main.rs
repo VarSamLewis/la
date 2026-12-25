@@ -373,16 +373,20 @@ fn cmd_parse(path: &str, source: &str, show_ast: bool) {
     }
 }
 
-/// Handle `la compile`.
-fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
-    println!("Compiling {path}");
-
+/// Shared checking and SQL emission for `compile` and `run`.
+fn compile_source(
+    path: &str,
+    source: &str,
+    db_path: &str,
+    native_adts: bool,
+    command: &str,
+) -> Vec<String> {
     // Run backend-independent parse checks (1-4).
     let result = match la::check::check_source(source, print_check_event) {
         Ok(result) => result,
         Err(err) => {
             eprintln!();
-            eprintln!("{path}: compile failed");
+            eprintln!("{path}: {command} failed");
             eprintln!("error: {err}");
             process::exit(1);
         }
@@ -392,7 +396,7 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
         false => la::backend::duckdb::optimize_adt_plans(db_path, &result.plans),
     }
     .unwrap_or_else(|err| {
-        eprintln!("\n{path}: compile failed\nerror: [physical optimization] {err}");
+        eprintln!("\n{path}: {command} failed\nerror: [physical optimization] {err}");
         process::exit(1);
     });
     log::debug!("physical optimization produced {} plan(s)", plans.len());
@@ -418,13 +422,13 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
                 status: StepStatus::Failed(err.clone()),
             });
             eprintln!();
-            eprintln!("{path}: compile failed");
+            eprintln!("{path}: {command} failed");
             eprintln!("error: [catalog] {err}");
             process::exit(1);
         }
     }
 
-    check_backend_contracts(path, db_path, &plans, "compile");
+    check_backend_contracts(path, db_path, &plans, command);
 
     // SQL emission follows catalog and backend-contract checks.
     print_check_event(CheckEvent {
@@ -451,7 +455,7 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
                     status: StepStatus::Failed(msg.clone()),
                 });
                 eprintln!();
-                eprintln!("{path}: compile failed");
+                eprintln!("{path}: {command} failed");
                 eprintln!("error: [sql] {msg}");
                 process::exit(1);
             }
@@ -463,6 +467,14 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
         status: StepStatus::Ok,
     });
 
+    sqls
+}
+
+/// Handle `la compile`.
+fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
+    println!("Compiling {path}");
+    let sqls = compile_source(path, source, db_path, native_adts, "compile");
+
     let sql_artifact = match write_sql_artifact(path, &sqls) {
         Ok(path) => path,
         Err(err) => artifact_failure(path, "compile", err),
@@ -471,7 +483,7 @@ fn cmd_compile(path: &str, source: &str, db_path: &str, native_adts: bool) {
     println!();
     println!("== SQL ==");
     for (idx, sql) in sqls.iter().enumerate() {
-        if plans.len() > 1 {
+        if sqls.len() > 1 {
             println!("-- query {}", idx + 1);
         }
         println!("{sql}");
@@ -508,88 +520,7 @@ fn check_backend_contracts(path: &str, db_path: &str, plans: &[la::ir::Relation]
 /// Handle `la run`.
 fn cmd_run(path: &str, source: &str, db_path: &str, native_adts: bool) {
     println!("Running {path}");
-
-    // Run backend-independent parse checks.
-    let result = match la::check::check_source(source, print_check_event) {
-        Ok(result) => result,
-        Err(err) => {
-            eprintln!();
-            eprintln!("{path}: run failed");
-            eprintln!("error: {err}");
-            process::exit(1);
-        }
-    };
-    let plans = match native_adts {
-        true => la::backend::duckdb::optimize_native_adt_plans(db_path, &result.plans),
-        false => la::backend::duckdb::optimize_adt_plans(db_path, &result.plans),
-    }
-    .unwrap_or_else(|err| {
-        eprintln!("\n{path}: run failed\nerror: [physical optimization] {err}");
-        process::exit(1);
-    });
-    log::debug!("physical optimization produced {} plan(s)", plans.len());
-
-    // Catalog check against the target database.
-    print_check_event(CheckEvent {
-        step: "catalog",
-        label: "Catalog checks",
-        status: StepStatus::Running,
-    });
-    if let Err(err) = la::backend::duckdb::check_catalog(db_path, &plans) {
-        print_check_event(CheckEvent {
-            step: "catalog",
-            label: "Catalog checks",
-            status: StepStatus::Failed(err.clone()),
-        });
-        eprintln!();
-        eprintln!("{path}: run failed");
-        eprintln!("error: [catalog] {err}");
-        process::exit(1);
-    }
-    print_check_event(CheckEvent {
-        step: "catalog",
-        label: "Catalog checks",
-        status: StepStatus::Ok,
-    });
-
-    check_backend_contracts(path, db_path, &plans, "run");
-
-    // SQL emission.
-    print_check_event(CheckEvent {
-        step: "sql",
-        label: "SQL emission",
-        status: StepStatus::Running,
-    });
-    let mut sqls = Vec::new();
-    for (idx, plan) in plans.iter().enumerate() {
-        match la::sql::emit_sql(plan) {
-            Ok(sql) => {
-                log::debug!("emitted SQL for query {}:\n{}", idx + 1, sql);
-                sqls.push(sql);
-            }
-            Err(err) => {
-                let msg = if plans.len() > 1 {
-                    format!("query {}: {err}", idx + 1)
-                } else {
-                    err.clone()
-                };
-                print_check_event(CheckEvent {
-                    step: "sql",
-                    label: "SQL emission",
-                    status: StepStatus::Failed(msg.clone()),
-                });
-                eprintln!();
-                eprintln!("{path}: run failed");
-                eprintln!("error: [sql] {msg}");
-                process::exit(1);
-            }
-        }
-    }
-    print_check_event(CheckEvent {
-        step: "sql",
-        label: "SQL emission",
-        status: StepStatus::Ok,
-    });
+    let sqls = compile_source(path, source, db_path, native_adts, "run");
 
     match write_sql_artifact(path, &sqls) {
         Ok(_) => {}

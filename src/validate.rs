@@ -13,15 +13,15 @@ fn predicate(expr: &ir::Expr, scope: &[ir::Field], context: &str) -> Result<(), 
     Ok(())
 }
 
-fn outputs(
-    columns: &[ir::NamedExpr],
+fn outputs<'a>(
+    columns: impl Iterator<Item = &'a ir::NamedExpr> + Clone,
     schema: &[ir::Field],
     scope: &[ir::Field],
 ) -> Result<(), String> {
-    if columns.len() != schema.len() {
+    if columns.clone().count() != schema.len() {
         return Err("output schema length mismatch".into());
     }
-    for (column, field) in columns.iter().zip(schema) {
+    for (column, field) in columns.zip(schema) {
         if column.name.is_empty() || column.name != field.name {
             return Err("output schema name mismatch".into());
         }
@@ -67,7 +67,7 @@ fn validate_relation(rel: &ir::Relation) -> Result<(), String> {
             if columns.is_empty() {
                 return Err("project requires at least one column".into());
             }
-            outputs(columns, schema, input.schema())?;
+            outputs(columns.iter(), schema, input.schema())?;
         }
         ir::Relation::Join {
             left,
@@ -102,9 +102,7 @@ fn validate_relation(rel: &ir::Relation) -> Result<(), String> {
             if aggregates.is_empty() {
                 return Err("aggregate requires at least one aggregate expression".into());
             }
-            let mut columns = keys.clone();
-            columns.extend_from_slice(aggregates);
-            outputs(&columns, schema, input.schema())?;
+            outputs(keys.iter().chain(aggregates), schema, input.schema())?;
         }
         ir::Relation::Sort {
             input,

@@ -23,7 +23,12 @@ struct VariantInfo {
 /// and let bindings contribute to the environment but do not produce outputs.
 pub fn lower_file(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
     let plans = lower_submission(file)?;
-    if plans.is_empty() {
+    if plans.is_empty()
+        && !file
+            .items
+            .iter()
+            .any(|item| matches!(item, ast::Item::Test(_)))
+    {
         return Err("file does not contain a query expression".to_string());
     }
     Ok(plans)
@@ -154,9 +159,10 @@ pub fn lower_submission(file: &ast::File) -> Result<Vec<ir::Relation>, String> {
         }
     }
 
+    crate::testing::check_tests(file, &functions)?;
     for item in &file.items {
         match item {
-            ast::Item::Function(_) | ast::Item::Parameter(_) => {}
+            ast::Item::Function(_) | ast::Item::Parameter(_) | ast::Item::Test(_) => {}
             ast::Item::TypeDecl(decl) => match &decl.body {
                 ast::TypeDeclBody::Record(_) => {
                     let schema = lower_type_decl(decl, &enums, &variants, &aliases)?;
@@ -308,7 +314,7 @@ fn infer_function_type(
     result
 }
 
-fn infer_function_expr(
+pub(crate) fn infer_function_expr(
     expr: &ast::Expr,
     params: &HashMap<&str, ir::Type>,
     functions: &HashMap<String, ast::FunctionDecl>,
@@ -446,13 +452,11 @@ fn expand_with_env(
                     .iter()
                     .map(|arg| go(arg, functions, stack, env))
                     .collect::<Result<Vec<_>, _>>()?;
-                let mut fuel = 10_000usize;
-                if let Some(value) = eval_const_function(name, &args, functions, &mut fuel)? {
+                if let Some(value) = crate::eval::constant_function(name, &args, functions)? {
                     return Ok(value);
                 }
                 if stack.contains(name) {
-                    let mut fuel = 10_000usize;
-                    return eval_const_function(name, &args, functions, &mut fuel)?.ok_or_else(|| {
+                    return crate::eval::constant_function(name, &args, functions)?.ok_or_else(|| {
                         format!("recursive function `{name}` requires compile-time constant arguments; runtime recursion cannot be represented in SQL")
                     });
                 }
@@ -748,145 +752,6 @@ fn is_function_value(expr: &ast::Expr, functions: &HashMap<String, ast::Function
     }
 }
 
-/// Evaluate recursive scalar calls only when all arguments are compile-time
-/// constants. This permits pure recursion without introducing a database UDF.
-fn eval_const_function(
-    name: &str,
-    args: &[ast::Expr],
-    functions: &HashMap<String, ast::FunctionDecl>,
-    fuel: &mut usize,
-) -> Result<Option<ast::Expr>, String> {
-    if *fuel == 0 {
-        return Err("compile-time recursive evaluation exceeded 10000 calls".to_string());
-    }
-    *fuel -= 1;
-    let Some(function) = functions.get(name) else {
-        return Ok(None);
-    };
-    if args.len() != function.params.len() {
-        return Ok(None);
-    }
-    let mut values = HashMap::new();
-    for (param, arg) in function.params.iter().zip(args) {
-        let Some(value) = eval_const_expr(arg, &HashMap::new(), functions, fuel)? else {
-            return Ok(None);
-        };
-        if let Some(expected) = ir::Type::from_name(&param.ty.name) {
-            let actual = infer_function_expr(&value, &HashMap::new(), functions, &mut Vec::new())?;
-            if !expected.accepts(&actual) {
-                return Err(format!(
-                    "function argument expects {expected:?}, got {actual:?}"
-                ));
-            }
-        }
-        values.insert(param.name.clone(), value);
-    }
-    eval_const_expr(&function.body, &values, functions, fuel)
-}
-
-fn eval_const_expr(
-    expr: &ast::Expr,
-    env: &HashMap<String, ast::Expr>,
-    functions: &HashMap<String, ast::FunctionDecl>,
-    fuel: &mut usize,
-) -> Result<Option<ast::Expr>, String> {
-    use ast::{BinaryOp as B, Expr as E};
-    let value = match expr {
-        E::Int(_) | E::Decimal(_) | E::Float(_) | E::String(_) | E::Bool(_) => expr.clone(),
-        E::Ident(name) => match env.get(name) {
-            Some(value) => value.clone(),
-            None => return Ok(None),
-        },
-        E::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            let Some(condition) = eval_const_expr(condition, env, functions, fuel)? else {
-                return Ok(None);
-            };
-            match condition {
-                E::Bool(true) => return eval_const_expr(then_branch, env, functions, fuel),
-                E::Bool(false) => return eval_const_expr(else_branch, env, functions, fuel),
-                _ => return Ok(None),
-            }
-        }
-        E::Unary {
-            op: ast::UnaryOp::Not,
-            expr,
-        } => {
-            let Some(E::Bool(value)) = eval_const_expr(expr, env, functions, fuel)? else {
-                return Ok(None);
-            };
-            E::Bool(!value)
-        }
-        E::Unary { op, expr } => {
-            let Some(E::Int(value)) = eval_const_expr(expr, env, functions, fuel)? else {
-                return Ok(None);
-            };
-            match op {
-                ast::UnaryOp::Plus => E::Int(value),
-                ast::UnaryOp::Minus => {
-                    E::Int(value.checked_neg().ok_or("constant integer overflow")?)
-                }
-                _ => return Ok(None),
-            }
-        }
-        E::Binary { left, op, right } => {
-            let Some(left) = eval_const_expr(left, env, functions, fuel)? else {
-                return Ok(None);
-            };
-            let Some(right) = eval_const_expr(right, env, functions, fuel)? else {
-                return Ok(None);
-            };
-            match (left, right) {
-                (E::Int(a), E::Int(b)) => match op {
-                    B::Add => E::Int(a.checked_add(b).ok_or("constant integer overflow")?),
-                    B::Sub => E::Int(a.checked_sub(b).ok_or("constant integer overflow")?),
-                    B::Mul => E::Int(a.checked_mul(b).ok_or("constant integer overflow")?),
-                    // Match DuckDB's DOUBLE division, including infinity/NaN.
-                    B::Div => E::Float(((a as f64) / (b as f64)).to_string()),
-                    B::Eq => E::Bool(a == b),
-                    B::NotEq => E::Bool(a != b),
-                    B::Lt => E::Bool(a < b),
-                    B::Lte => E::Bool(a <= b),
-                    B::Gt => E::Bool(a > b),
-                    B::Gte => E::Bool(a >= b),
-                    _ => return Ok(None),
-                },
-                (E::Bool(a), E::Bool(b)) => match op {
-                    B::And => E::Bool(a && b),
-                    B::Or => E::Bool(a || b),
-                    B::Eq => E::Bool(a == b),
-                    B::NotEq => E::Bool(a != b),
-                    _ => return Ok(None),
-                },
-                (E::String(a), E::String(b)) => match op {
-                    B::Eq => E::Bool(a == b),
-                    B::NotEq => E::Bool(a != b),
-                    _ => return Ok(None),
-                },
-                _ => return Ok(None),
-            }
-        }
-        E::Call { name, args } if functions.contains_key(name) => {
-            let mut values = Vec::new();
-            for arg in args {
-                let Some(value) = eval_const_expr(arg, env, functions, fuel)? else {
-                    return Ok(None);
-                };
-                values.push(value);
-            }
-            let Some(value) = eval_const_function(name, &values, functions, fuel)? else {
-                return Ok(None);
-            };
-            value
-        }
-        _ => return Ok(None),
-    };
-    Ok(Some(value))
-}
-
 fn resolve_type_name(name: &str, aliases: &HashMap<String, String>) -> Result<String, String> {
     let mut nullable = name.ends_with('?');
     let mut current = name.trim_end_matches('?').to_string();
@@ -1103,6 +968,7 @@ fn lower_step(
         "group_by" => lower_group_by(input, step, variants),
         "aggregate" => lower_aggregate(input, step, variants),
         "filter" | "where" | "having" => lower_filter(input, step, variants),
+        "assert" => lower_assert(input, step, variants),
         "select" | "project" => lower_select(input, step, variants),
         "map" => lower_map(input, step, variants),
         "order_by" | "sort" => lower_sort(input, step, variants),
@@ -1386,6 +1252,26 @@ fn lower_aggregate(
         input: Box::new(source),
         keys,
         aggregates,
+        schema,
+    })
+}
+
+fn lower_assert(
+    input: ir::Relation,
+    step: &ast::PipelineStep,
+    variants: &HashMap<String, VariantInfo>,
+) -> Result<ir::Relation, String> {
+    let [predicate, ast::Expr::String(message)] = step.args.as_slice() else {
+        return Err(
+            "assert expects 2 arguments: a Boolean predicate and a literal message string".into(),
+        );
+    };
+    let predicate = lower_scalar_expr(predicate, input.schema(), variants)?;
+    let schema = input.schema().to_vec();
+    Ok(ir::Relation::Assert {
+        input: Box::new(input),
+        predicate,
+        message: message.clone(),
         schema,
     })
 }

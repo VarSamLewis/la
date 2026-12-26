@@ -247,12 +247,26 @@ impl Bindings {
 /// A SQL template and its value-free binding manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledQuery {
+    /// Complete SQL, including transactional preflight checks when asserted.
     pub sql: String,
     pub parameters: Vec<Parameter>,
+    pub assertions: Vec<AssertionQuery>,
+    pub(crate) result_sql: Option<String>,
+}
+
+/// A standalone assertion preflight. Its parameters are bound independently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssertionQuery {
+    pub sql: String,
+    pub parameters: Vec<Parameter>,
+    pub message: String,
 }
 
 impl CompiledQuery {
     pub fn from_plan(sql: String, plan: &ir::Relation) -> Result<Self, String> {
+        if plan.has_assertions() {
+            return Err("asserted plans require an assertion-aware compiler; use sql::compile_query for DuckDB".into());
+        }
         let mut parameters = Vec::new();
         plan.visit_exprs(&mut |expr| {
             if let ir::Expr::Parameter(p) = expr {
@@ -278,7 +292,43 @@ impl CompiledQuery {
         Ok(Self {
             sql,
             parameters: parameters.into_values().collect(),
+            assertions: Vec::new(),
+            result_sql: None,
         })
+    }
+
+    pub(crate) fn with_assertions(
+        mut self,
+        assertions: Vec<AssertionQuery>,
+    ) -> Result<Self, String> {
+        if assertions.is_empty() {
+            return Ok(self);
+        }
+        self.parameters = Self::new(
+            String::new(),
+            self.parameters.into_iter().chain(
+                assertions
+                    .iter()
+                    .flat_map(|assertion| assertion.parameters.iter().cloned()),
+            ),
+        )?
+        .parameters;
+        let mut script = String::from("BEGIN TRANSACTION;\n\n");
+        for assertion in &assertions {
+            script.push_str(&assertion.sql);
+            script.push_str("\n\n");
+        }
+        script.push_str(&self.sql);
+        script.push_str("\n\nCOMMIT;");
+        self.result_sql = Some(self.sql);
+        self.sql = script;
+        self.assertions = assertions;
+        Ok(self)
+    }
+
+    /// Final SELECT only. Execute the assertion preflights first, in the same snapshot.
+    pub fn result_sql(&self) -> &str {
+        self.result_sql.as_deref().unwrap_or(&self.sql)
     }
 
     /// Human-readable manifest, with driver names rather than positional guesses.

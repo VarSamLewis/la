@@ -1,0 +1,17 @@
+type Sale = {
+    SALE_ID: Int,
+    CUSTOMER_ID: Int,
+    AMOUNT: Decimal
+}
+
+let sales = table<Sale>("SALES")
+|> assert(.AMOUNT >= 0, "Sale amount must be non-negative")
+
+sales
+|> order_by(.SALE_ID)
+|> limit(10)
+
+-- Intentionally fails on v0.duckdb: some sale amounts are 10 or more.
+-- Comment out this query to run only the passing example above.
+sales
+|> assert(.AMOUNT < 10, "Intentional failure: every sale must be below 10")

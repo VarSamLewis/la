@@ -13,6 +13,15 @@ use crate::ir;
 
 /// Compile a value-free SQL template with its typed binding manifest.
 pub fn compile_query(relation: &ir::Relation) -> Result<crate::parameters::CompiledQuery, String> {
+    if !relation.has_assertions() {
+        return compile_select(relation);
+    }
+    let mut assertions = Vec::new();
+    let relation = extract_assertions(relation, &mut assertions)?;
+    compile_select(&relation)?.with_assertions(assertions)
+}
+
+fn compile_select(relation: &ir::Relation) -> Result<crate::parameters::CompiledQuery, String> {
     let query = shape_checked_query(relation)?;
     let mut parameters = Vec::new();
     query.visit_exprs(&mut |expr| {
@@ -23,6 +32,78 @@ pub fn compile_query(relation: &ir::Relation) -> Result<crate::parameters::Compi
     let mut sql = render_query(&query)?;
     sql.push(';');
     crate::parameters::CompiledQuery::new(sql, parameters)
+}
+
+/// Extract checks in dependency order before shaping the consuming SELECT. An
+/// optimizer can prune expressions in that SELECT, but not a separately executed
+/// preflight. Removing an Assert is an identity transformation after it passes.
+fn extract_assertions(
+    relation: &ir::Relation,
+    assertions: &mut Vec<crate::parameters::AssertionQuery>,
+) -> Result<ir::Relation, String> {
+    if let ir::Relation::Assert {
+        input,
+        predicate,
+        message,
+        schema,
+    } = relation
+    {
+        if schema != input.schema() {
+            return Err("assert schema mismatch".into());
+        }
+        // Native ADT paths carry trusted type annotations after physical
+        // rewriting and cannot be rechecked as flattened logical columns.
+        crate::validate::assertion_predicate(predicate, input.schema())?;
+        let input = extract_assertions(input, assertions)?;
+        // CASE explicitly treats false and NULL as failures, without relying on
+        // SQL NOT (which would discard NULL in WHERE).
+        let violations = ir::Relation::Filter {
+            schema: input.schema().to_vec(),
+            input: Box::new(input.clone()),
+            predicate: ir::Expr::IfCase {
+                arms: vec![(
+                    predicate.clone(),
+                    ir::Expr::Literal(ir::Literal::Bool(false)),
+                )],
+                else_expr: Box::new(ir::Expr::Literal(ir::Literal::Bool(true))),
+            },
+        };
+        let query = compile_select(&violations)?;
+        let message_sql = render_expr(&ir::Expr::Literal(ir::Literal::String(format!(
+            "assertion failed: {message}"
+        ))))?;
+        let sql = format!(
+            "SELECT CASE WHEN EXISTS (\n{}\n) THEN error({message_sql}) ELSE TRUE END AS la_assertion_passed;",
+            query.sql.trim_end_matches(';')
+        );
+        let assertion = crate::parameters::AssertionQuery {
+            sql,
+            parameters: query.parameters,
+            message: message.clone(),
+        };
+        if !assertions.contains(&assertion) {
+            assertions.push(assertion);
+        }
+        return Ok(input);
+    }
+    let mut relation = relation.clone();
+    match &mut relation {
+        ir::Relation::Scan { .. } => {}
+        ir::Relation::Join { left, right, .. } => {
+            **left = extract_assertions(left, assertions)?;
+            **right = extract_assertions(right, assertions)?;
+        }
+        ir::Relation::Filter { input, .. }
+        | ir::Relation::Project { input, .. }
+        | ir::Relation::Aggregate { input, .. }
+        | ir::Relation::Sort { input, .. }
+        | ir::Relation::Limit { input, .. }
+        | ir::Relation::Distinct { input, .. } => {
+            **input = extract_assertions(input, assertions)?;
+        }
+        ir::Relation::Assert { .. } => unreachable!("assert handled above"),
+    }
+    Ok(relation)
 }
 
 /// Emit DuckDB SQL, checking target contracts even for standalone library use.
@@ -163,6 +244,9 @@ fn shape_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
             alias: alias.clone(),
         })),
         ir::Relation::Join { .. } => Ok(simple_query(shape_from(relation)?)),
+        ir::Relation::Assert { .. } => {
+            Err("assert must be extracted into a preflight before query shaping".into())
+        }
 
         ir::Relation::Filter {
             input, predicate, ..

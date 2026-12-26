@@ -20,9 +20,33 @@ language is:
 CLI/REPL consistency, documentation cleanup, and example verification belong to
 this stabilization work. A passing test suite alone does not complete the gate.
 
+## Native testing priorities
+
+Example tests are the first native testing feature. They use a bounded La
+evaluator, not DuckDB, and share scalar evaluation with the compiler. This does
+not introduce a general-purpose production runtime. Data assertions use
+the database execution boundary instead; property-based tests can wait.
+
+| Order | Feature | Design focus | Current status |
+| --- | --- | --- | --- |
+| 1 | Example tests | Concrete function inputs and `expect` checks, evaluated without SQL or a database. | Implemented for Int, Bool, and String scalar functions through `la test`; relational fixtures and other types remain deferred. |
+| 2 | Data assertions | Constraints applied to relation bindings and enforced through SQL at an explicit validation boundary. | Implemented as `assert(predicate, "message")` with transactional preflights when a consuming query executes. No schema/type refinements or automatic scans. |
+| 3 | Property-based tests | Generated inputs and reusable expectations, reproducible seeds, and shrinking to small failing examples. | Deferred until after example tests. |
+
+The test foundation provides bounded scalar evaluation, local scope isolation,
+and failure reporting. See [Testing direction](testing.md) for the intended semantics
+and boundaries. Testing work supports the stabilization gate above; it does not
+replace defining the language's semantics.
+
+Bounded exhaustive checking and symbolic/SMT verification are not planned: they
+are poor fits for the current direction. State-machine model checking is a
+possible later feature only once CRUD operations are supported, not a requirement
+for query-only La or a commitment to implement CRUD.
+
 ## Everyday query priorities
 
-After that gate, the intended order is:
+Alongside the testing direction above, the intended order for everyday query
+features after the stabilization gate is:
 
 | Order | Feature | Design focus | Current status |
 | --- | --- | --- | --- |
@@ -48,7 +72,8 @@ Each requires a separate design before implementation.
 | Row-dependent recursion | Constant-argument recursion evaluated at compile time | A separate recursive-query proposal; it must not imply a new La runtime. |
 | CRUD writes | Read-only queries and computed results | Row creation/insertion, updates, and deletes as a separate product/design proposal. These are not current language capabilities. |
 | DDL and migrations | Queries against existing tables; setup is external | Any schema/constraint generation or migration tooling needs its own decision. Query-only La does not require it. |
-| Stored-data validation | Trusted scalar declarations, catalog metadata checks, and existing match-time ADT validation | General runtime/input-data validation and validation scans are deferred. No scans are added to ordinary queries. |
+| Stored-data validation | Explicit relation `assert` checks, trusted scalar declarations, catalog metadata checks, and match-time ADT validation | Automatic input-data validation and type refinements remain deferred. No validation scans are added unless requested with `assert`. |
+| State-machine model checking | No state-transition testing framework | Revisit only once CRUD operations are supported, to explore modeled transitions and invariants. Not part of the near-term query-testing work. |
 | Additional database backends | DuckDB execution plus reference capability profiles | Stabilize DuckDB before adding another connector; no second backend is selected or scheduled. |
 | Runtime function values | Static higher-order calls, lambdas, closures, and specialization | **Out of scope for now**, rather than an ordinary implementation backlog item. |
 | General-purpose runtime | Compilation to SQL, with database-owned execution | **Out of current scope.** No La VM, evaluator for row-dependent query logic, or replacement database engine is planned. |

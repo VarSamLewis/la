@@ -544,9 +544,20 @@ impl Checker<'_> {
                 input,
                 predicate,
                 schema,
+            }
+            | Relation::Assert {
+                input,
+                predicate,
+                schema,
+                ..
             } => {
                 let scope = self.relation(input)?;
-                self.expression(predicate, &scope, "filter predicate")?;
+                let context = if matches!(plan, Relation::Assert { .. }) {
+                    "assert predicate"
+                } else {
+                    "filter predicate"
+                };
+                self.expression(predicate, &scope, context)?;
                 Ok(self.preserve(schema, &scope))
             }
             Relation::Sort {

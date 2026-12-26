@@ -20,6 +20,7 @@ exact accepted forms. Future work is listed separately in the [roadmap](roadmap.
 | Table sources | Declared record schemas and `table<Row>("name")` | Tables must already exist; declarations are not DDL. |
 | Query composition | Immutable relation bindings and `\|>` pipelines | Bindings describe deferred queries, not materialized tables. |
 | Filtering | `filter`, with `where` and `having` aliases | Only true retains a row; false and NULL are discarded. |
+| Data assertions | `assert(predicate, "message")` validates all rows at its pipeline position before a consuming query executes | True passes; false and NULL fail. Separate transactional SQL checks; no type refinement, installed constraints, or automatic validation of schemas. |
 | Projection | Named `select { name = expression }` and row-lambda `map` | Omitted fields are dropped; positional projections are rejected. `project` remains an alias. |
 | Joins | Inner/left joins, qualified aliases, and transformed inputs on either side | Rebinding a derived input requires unique output names; left joins make right-side outputs nullable. |
 | Aggregation | Grouping and `count`, `sum`, `avg`, `min`, `max` | Aggregates other than `count` are conservatively nullable. |
@@ -37,6 +38,7 @@ exact accepted forms. Future work is listed separately in the [roadmap](roadmap.
 | Physical ADT storage | Portable flattened columns and compatible DuckDB STRUCT layouts | Native storage is a backend optimization, not a different logical type system. |
 | Backend checks | Catalog compatibility and semantic capability checks with descriptive errors | Reference profiles for other databases are not connectors or claims of full support. |
 | Tooling | Backend-independent parse/check, explicit formatting/check mode, SQL compilation, execution, and a stateful REPL | REPL declaration rollback is not a database transaction. |
+| Example tests | Named `test` blocks, local bindings, Boolean `expect` checks, and `la test` with name filtering | Backend-independent evaluator for Int, Bool, and String scalar functions; no database access, division, relation fixtures, or property generation. |
 | Names and aliases | Case-sensitive La names; canonical operator spellings with accepted aliases | SQL-visible output names and join aliases must not collide ignoring SQL identifier case. |
 
 For details, see [syntax](../reference/syntax.md), [types](../reference/types.md),
@@ -44,23 +46,27 @@ For details, see [syntax](../reference/syntax.md), [types](../reference/types.md
 
 ## Intentional boundaries
 
-- **No La runtime for executing query logic.** Functions and lambdas specialize
+- **No production La runtime for executing query logic.** Functions and lambdas specialize
   at compile time; SQL executes in DuckDB. Runtime function values are out of
   scope for now. This does not remove database execution or existing SQL-side
-  overflow and ADT checks.
+  overflow and ADT checks. A bounded scalar evaluator is available for native
+  example tests and compiler constant evaluation, not production query execution.
 - **Query-only scope.** CRUD writes, schema creation, DDL, and migrations are
   future design topics, not prerequisites for a useful query language.
 - **No automatic stored-data validation.** Scalar input declarations are trusted.
-  Catalog checks inspect metadata, not table contents. General validation scans
-  and validation at data boundaries are deferred; existing SQL error behavior
-  and match-time ADT checks remain in place.
+  Catalog checks inspect metadata, not table contents. Explicit `assert` operators
+  request validation scans; schema declarations alone do not. General automatic
+  boundary validation remains deferred; existing SQL error behavior and
+  match-time ADT checks remain in place.
 - **Semantic portability, not just SQL rendering.** If a target adapter cannot
   preserve required NULL, ordering, arithmetic, or error semantics, La must reject
   the query and explain the unsupported contract. Silent approximation or a
   backend-specific semantic relaxation is not the default.
 
 The [roadmap](roadmap.md) separates near-term priorities, deferred limitations,
-and work outside the current scope. It does not promise dates or new syntax.
+and work outside the current scope. Implemented scalar example tests and data
+assertions, and future property-based tests, are described in
+[Testing direction](testing.md). The roadmap does not promise dates or new syntax.
 
 ## How compilation works
 

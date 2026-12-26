@@ -37,7 +37,14 @@ pub fn parse_file(input: &str) -> Result<File, String> {
     while !remaining.trim().is_empty() {
         let before = remaining;
         match terminated(item, ws).parse_next(&mut remaining) {
-            Ok(parsed) => items.push(parsed),
+            Ok(mut parsed) => {
+                if let Item::Test(test) = &mut parsed {
+                    for statement in &mut test.statements {
+                        statement.offset += input.len() - before.len();
+                    }
+                }
+                items.push(parsed);
+            }
             Err(_) => {
                 // Report error at the position where this item started/failed.
                 let offset = input.len().saturating_sub(before.len());
@@ -57,7 +64,9 @@ pub fn parse_file(input: &str) -> Result<File, String> {
                     }
                     Err(_) => {
                         // Give a helpful message based on common cases.
-                        if before.trim_start().starts_with("type") {
+                        if before.trim_start().starts_with("test") {
+                            "invalid test (expected `test \"name\" { let name = <expr> expect <Bool expr> }`)".to_string()
+                        } else if before.trim_start().starts_with("type") {
                             "invalid type declaration (expected `type Name = { field: Type, ... }`)"
                                 .to_string()
                         } else if before.trim_start().starts_with("let") {
@@ -106,6 +115,7 @@ fn offset_to_line_col(input: &str, offset: usize) -> (usize, usize) {
 /// falling back to a bare expression.
 fn item(input: &mut &str) -> ModalResult<Item> {
     alt((
+        test_decl.map(Item::Test),
         parameter_decl.map(Item::Parameter),
         type_decl.map(Item::TypeDecl),
         function_decl.map(Item::Function),
@@ -113,6 +123,35 @@ fn item(input: &mut &str) -> ModalResult<Item> {
         expr.map(Item::Expr),
     ))
     .parse_next(input)
+}
+
+fn test_decl(input: &mut &str) -> ModalResult<crate::ast::TestDecl> {
+    let start = *input;
+    keyword_boundary(input, "test")?;
+    ws1.parse_next(input)?;
+    let name = string_lit_value.parse_next(input)?;
+    (ws, '{', ws).parse_next(input)?;
+    let mut statements = Vec::new();
+    while !input.starts_with('}') {
+        let before = *input;
+        let offset = start.len() - before.len();
+        let kind = if keyword_boundary_peek(input, "let") {
+            crate::ast::TestStatementKind::Let(let_binding.parse_next(input)?)
+        } else {
+            keyword_boundary(input, "expect")?;
+            ws1.parse_next(input)?;
+            crate::ast::TestStatementKind::Expect(expr.parse_next(input)?)
+        };
+        let source = before[..before.len() - input.len()].trim_end().to_string();
+        statements.push(crate::ast::TestStatement {
+            kind,
+            offset,
+            source,
+        });
+        ws.parse_next(input)?;
+    }
+    '}'.parse_next(input)?;
+    Ok(crate::ast::TestDecl { name, statements })
 }
 
 fn parameter_decl(input: &mut &str) -> ModalResult<crate::ast::ParameterDecl> {
@@ -880,6 +919,8 @@ fn ident(input: &mut &str) -> ModalResult<String> {
             !matches!(
                 s,
                 "let"
+                    | "test"
+                    | "expect"
                     | "param"
                     | "type"
                     | "fn"

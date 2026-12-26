@@ -5,6 +5,7 @@ relational pipelines to DuckDB SQL. It provides schemas, reusable functions,
 and composable query operators while relying on DuckDB to execute and optimize
 the generated SQL. La does not currently provide a general-purpose runtime or
 generate table-creation/migration DDL.
+Native scalar example tests use a bounded test-time evaluator without a database.
 
 > La is an early compiler prototype. The current implementation targets DuckDB;
 > consult the [feature overview](docs/explanation/overview.md) for limitations.
@@ -70,6 +71,9 @@ cargo build --no-default-features --features duckdb-bundled
 # Parse and type-check without opening a database
 cargo run -- parse examples/v0.la
 
+# Run scalar example tests without a database
+cargo run -- test examples/example-tests.la
+
 # Compile against a DuckDB catalog and emit SQL
 cargo run -- compile --db examples/v0.duckdb examples/v0.la
 
@@ -109,6 +113,8 @@ The [`examples/`](examples/) directory contains runnable La sources:
 | `inner_join.la` | Inner join between two tables. |
 | `function_values.la` | Function values specialized at call sites. |
 | `parameterized-query.la` | Typed external values supplied with `--param`, using database parameter binding. |
+| `example-tests.la` | Backend-independent scalar tests with local bindings and Boolean expectations. |
+| `assertions.la` | Validate sale amounts through SQL preflights before returning query results. |
 
 ## Documentation
 
@@ -124,6 +130,14 @@ The [`examples/`](examples/) directory contains runnable La sources:
 See [docs/index.md](docs/index.md) for the full documentation index.
 
 ## Tests
+
+For language-level example tests, see [Write example tests](docs/how-to/write-example-tests.md):
+
+```sh
+la test examples/example-tests.la
+```
+
+To run the compiler's Rust regression suite:
 
 ```sh
 cargo test

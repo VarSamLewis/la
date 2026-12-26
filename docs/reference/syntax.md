@@ -6,7 +6,7 @@ For type details see [types](types.md); for relational steps see
 
 ## Source files and top-level items
 
-A `.la` file consists of declarations and query expressions. Current top-level
+A `.la` file consists of declarations, tests, and query expressions. Current top-level
 forms are:
 
 ```la
@@ -14,12 +14,15 @@ type Name = { FIELD: Type, ... }
 type Alias = ExistingType
 type Status = Pending | Complete
 fn function_name(parameter: Type) -> Type = expression
+test "test name" { expect boolean_expression }
 param external_value: Type
 let binding = relation_expression
 relation_expression
 ```
 
 Declarations are separated by whitespace/newlines; semicolons are not needed.
+Files containing tests do not need a top-level query expression. `test` and
+`expect` are reserved keywords.
 
 Supported comments are `-- line comment`, `// line comment`, and non-nested
 `/* block comment */`, wherever whitespace is accepted. Formatting is independent
@@ -68,6 +71,45 @@ type Sale = {
 Aliases, enum-only ADTs, and payload ADTs are described in the
 [type reference](types.md). `table<Type>("NAME")` associates a record schema
 with a physical table.
+
+## Example tests
+
+```la
+fn double(n: Int) -> Int = n * 2
+
+test "double multiplies by two" {
+    let input = 3
+    expect double(input) == 6
+    expect double(-2) == -4
+}
+```
+
+Tests have unique, nonempty string names and contain only local `let` bindings
+and `expect` expressions. At least one expectation is required. Expectations
+must have non-nullable Bool type; only `true` passes. Local names cannot be
+redeclared or shadow functions, and do not escape the test. Tests access functions
+declared anywhere in the file, but not another test's locals or top-level relation
+bindings. Assertions on database tables are not part of this syntax.
+
+The initial test evaluator supports Int, Bool, and String literals and function
+signatures, integer `+`, `-`, `*`, comparisons, Boolean operators, conditionals,
+and user-defined scalar calls. Strings compare by UTF-8 lexical order; Bool
+ordering places false before true. Binary operands are evaluated eagerly;
+`if` evaluates only the selected branch. Integer arithmetic is checked at Int64
+width. Recursive functions require a declared return type.
+
+Division (which returns Float), Float/Decimal operations, NULLs and nullable
+signatures, ADTs, built-in calls, higher-order functions, relation fixtures,
+database access, and external parameters are not supported in test expressions.
+Unsupported constructs are rejected even in untaken branches or transitively
+called functions. Ordinary query capabilities are unchanged.
+
+`parse`, `compile`, and `run` statically check test bodies but do not execute
+them. Only [`la test`](cli.md#example-tests) runs expectations. It shares a
+10,000-expression evaluation budget across each test's statements and permits
+at most 64 nested function calls. Overflow and exhausted limits are execution
+errors, distinct from failed expectations. These limits also protect compiler
+constant evaluation. See [Write example tests](../how-to/write-example-tests.md).
 
 ## Expressions
 

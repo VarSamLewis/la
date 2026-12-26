@@ -8,6 +8,8 @@ DuckDB SQL. Start with the overview or follow the tutorials to run a query.
 - [Feature overview and scope](explanation/overview.md) — supported capabilities,
   intentional boundaries, and how compilation works.
 - [Roadmap](explanation/roadmap.md) — stabilization gate, priorities, and deferred work.
+- [Testing direction](explanation/testing.md) — native example tests, data
+  assertions, future property-based tests, and verification boundaries.
 - [Why query types include missing values](explanation/type-system-and-nullability.md)
   — rationale and worked examples.
 
@@ -17,12 +19,18 @@ DuckDB SQL. Start with the overview or follow the tutorials to run a query.
 - [Prepare the tutorial database](tutorial/prepare-sample-database.md) — shared sample data.
 - [Joins and per-customer revenue](tutorial/joins-and-revenue.md) — aggregation
   including customers without sales.
+- [Test a scalar function](tutorial/example-tests.md) — check concrete examples
+  without a database.
 
 ## How-to guides
 
 - [Install La](how-to/install-la.md) — install the command or use a checkout.
 - [Write reusable functions](how-to/write-reusable-functions.md) — scalar
   calculations and relational transformations.
+- [Write example tests](how-to/write-example-tests.md) — expectations, filtering,
+  failures, and supported evaluation.
+- [Validate query data](how-to/validate-query-data.md) — relation assertions and
+  their SQL execution boundary.
 - [Use the REPL](how-to/use-the-repl.md) — interactive workflow and troubleshooting.
 - [Use native ADTs](how-to/use-native-adts.md) — create and query native/flattened storage.
 

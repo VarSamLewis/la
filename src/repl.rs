@@ -204,7 +204,7 @@ fn reject_duplicates(file: &ast::File) -> Result<(), String> {
             ast::Item::TypeDecl(decl) => (&mut types, &decl.name),
             ast::Item::Let(binding) => (&mut values, &binding.name),
             ast::Item::Function(function) => (&mut values, &function.name),
-            ast::Item::Expr(_) => continue,
+            ast::Item::Expr(_) | ast::Item::Test(_) => continue,
         };
         if !names.insert(name) {
             return Err(format!(

@@ -13,6 +13,7 @@ or database. A bare `la file.la` is shorthand for `la parse file.la`.
 | --- | --- | --- |
 | `la parse [--show] <file.la>` | Parse, resolve names, and check types/shapes; `--show` prints the AST | Not used |
 | `la fmt [--check] <file.la>` | Format in place; `--check` checks without writing | Not used |
+| `la test [--filter <name>] <file.la>` | Check source and evaluate scalar example tests | Not used |
 | `la compile [--native-adts] --db <db> <file.la>` | Check the catalog/contracts and emit SQL | Required |
 | `la run [--native-adts] [--db <db>] [--param name=value] <file.la>` | Compile and execute | Defaults to `:memory:` |
 | `la repl [--native-adts] [--db <db>]` | Start a stateful interactive session | Defaults to `:memory:` |
@@ -20,7 +21,7 @@ or database. A bare `la file.la` is shorthand for `la parse file.la`.
 `--native-adts` requires compatible native DuckDB STRUCT storage for payload
 ADTs. Without the flag, compatible native layouts may be selected automatically;
 otherwise flattened columns are used. See [native ADT setup](../how-to/use-native-adts.md).
-`parse` and `fmt` reject database and native-layout flags.
+`parse`, `fmt`, and `test` reject database and native-layout flags.
 
 ## Database arguments
 
@@ -95,6 +96,34 @@ omit values. Queries can intentionally return their parameter values in results.
 Command-line arguments may be visible in shell history and process listings;
 do not treat `--param` as a secret-storage mechanism.
 
+## Example tests
+
+```sh
+la test examples/example-tests.la
+la test --filter double examples/example-tests.la
+```
+
+`test` accepts one explicit source file. `--filter` is an optional case-sensitive
+substring of test names and may appear only once. All test bodies are checked
+before any selected test runs, including tests excluded by the filter. A source
+with tests does not require a query expression. See the
+[test syntax and supported subset](syntax.md#example-tests).
+
+Tests run in source order using the La evaluator, without SQL generation, SQL
+artifacts, or a database connection. Top-level queries in the same source are
+checked but not executed. Failed expectations and evaluation errors stop that
+test, not subsequent tests. Output distinguishes PASS, FAIL, and ERROR and
+includes a summary; failures include the statement location and observed values.
+
+No tests or no filter matches is an error, not a successful empty run. Exit 0
+means every selected test passed; exit 1 covers failed expectations, evaluation
+errors, no matches, and invalid source. Invalid CLI arguments exit 2. `--db`,
+`--param`, `--native-adts`, `--show`, and `--check` are not supported by `test`.
+Property generation and relation fixtures are not implemented.
+
+`parse`, `compile`, and `run` do not execute test blocks. Static checking does
+not prove that expectations pass. See [Write example tests](../how-to/write-example-tests.md).
+
 ## Formatting
 
 `la fmt file.la` formats in place. `la fmt --check file.la` leaves the file
@@ -119,6 +148,14 @@ Catalog and backend-contract checks inspect metadata, not all stored values.
 Unsupported semantics are rejected with a reason before emission/execution.
 See [types](types.md) for numeric and input-contract guarantees.
 
+Queries containing `assert` compile into transactional SQL scripts: standalone
+assertion checks precede the result SELECT. `compile` emits these checks without
+executing them. `run` and consuming REPL queries execute them in one snapshot,
+returning only the final query result and rolling back on failure. An assertion
+failure exits 1 for `run` or returns an error to the REPL prompt. Parameters used
+only by a check are still required and appear in the query's parameter manifest.
+See [Validate query data](../how-to/validate-query-data.md).
+
 `compile` prints SQL. `run` prints check progress and query results. Both write
 `target/<source-stem>.sql` relative to the working directory, creating `target/`
 if needed. Sources with the same file stem share that artifact name. The REPL
@@ -135,7 +172,7 @@ guessing them. Parameter-free files produce a header-only manifest.
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success (including REPL EOF) |
-| 1 | File, syntax, semantic, catalog, execution, or format-check failure |
+| 1 | File, syntax, semantic, catalog, execution, test, or format-check failure |
 | 2 | Invalid command-line arguments |
 
 REPL submission errors return to the prompt. Accepted declarations persist only
@@ -147,6 +184,7 @@ not undo earlier database effects. See the [REPL guide](../how-to/use-the-repl.m
 ```sh
 la parse query.la
 la fmt --check query.la
+la test examples/example-tests.la
 la compile --db data.duckdb query.la
 la run --db data.duckdb query.la
 la repl --db data.duckdb

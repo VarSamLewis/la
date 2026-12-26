@@ -51,6 +51,14 @@ Run the test suite:
 cargo test
 ```
 
+Backend-independent example-test and front-end coverage can also run without
+the native DuckDB library:
+
+```sh
+cargo test --no-default-features
+cargo run --no-default-features -- test examples/example-tests.la
+```
+
 The CLI has argument-parsing tests in `src/main.rs`; end-to-end behavior is
 covered by `tests/cli.rs` and the example sources under `examples/`.
 `tests/documentation.rs` executes tutorial SQL/source snippets and checks their
@@ -82,7 +90,7 @@ cargo fmt --check
 ## Repository layout
 
 - `src/` — compiler: parser, AST, checking, validation, IR, lowering, SQL
-  emission, DuckDB backend, CLI.
+  emission, DuckDB backend, shared scalar evaluator, example-test runner, CLI.
 - `examples/` — runnable La sources used by docs and tests.
 - `docs/` — public (Diátaxis) and internal documentation.
 - `tests/` — integration tests (CLI).

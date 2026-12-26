@@ -17,6 +17,8 @@ pub struct File {
 /// A top-level item in a La file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
+    /// A backend-independent scalar example test.
+    Test(TestDecl),
     /// An externally supplied scalar value; never a source-level constant.
     Parameter(ParameterDecl),
     /// A schema/type declaration, e.g. `type Customer = { ... }`.
@@ -27,6 +29,27 @@ pub enum Item {
     Function(FunctionDecl),
     /// A bare expression, e.g. the final pipeline query in the v0 example.
     Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestDecl {
+    pub name: String,
+    pub statements: Vec<TestStatement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestStatement {
+    pub kind: TestStatementKind,
+    /// Byte offset into the complete source file.
+    pub offset: usize,
+    /// Original statement text, for failure diagnostics.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestStatementKind {
+    Let(LetBinding),
+    Expect(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

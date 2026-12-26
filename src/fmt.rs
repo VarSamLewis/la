@@ -17,6 +17,19 @@ pub fn format_source(source: &str) -> Result<String, String> {
     let mut declared = HashSet::new();
     for item in &file.items {
         match item {
+            ast::Item::Test(test) => {
+                for statement in &test.statements {
+                    match &statement.kind {
+                        ast::TestStatementKind::Let(binding) => {
+                            declared.insert(binding.name.as_str());
+                            collect_lambda_names(&binding.value, &mut declared);
+                        }
+                        ast::TestStatementKind::Expect(expr) => {
+                            collect_lambda_names(expr, &mut declared)
+                        }
+                    }
+                }
+            }
             ast::Item::Parameter(parameter) => {
                 declared.insert(parameter.name.as_str());
             }

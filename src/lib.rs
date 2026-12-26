@@ -19,6 +19,8 @@ pub mod backend;
 pub mod check;
 /// Diagnostic/error types.
 pub mod error;
+/// Backend-independent, bounded scalar evaluation.
+pub mod eval;
 /// Source formatting and explicit style checks.
 pub mod fmt;
 /// Typed relational intermediate representation.
@@ -40,6 +42,8 @@ mod source;
 pub mod sql;
 /// Source string decoding.
 pub mod strings;
+/// Native scalar example tests.
+pub mod testing;
 /// Shared scalar typing and built-in signatures.
 pub mod typing;
 /// Type and shape validation.

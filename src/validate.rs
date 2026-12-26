@@ -13,6 +13,23 @@ fn predicate(expr: &ir::Expr, scope: &[ir::Field], context: &str) -> Result<(), 
     Ok(())
 }
 
+/// Check assertion-specific semantics, including on physically rewritten plans.
+pub(crate) fn assertion_predicate(expr: &ir::Expr, scope: &[ir::Field]) -> Result<(), String> {
+    let ty = crate::numeric::type_of(expr, scope)?;
+    if ty.base() != &ir::Type::Bool {
+        return Err(format!("assert predicate must be Bool, got {ty:?}"));
+    }
+    let mut aggregate = false;
+    expr.visit(&mut |expr| {
+        aggregate |= matches!(expr, ir::Expr::CheckedIntSum { .. })
+            || matches!(expr, ir::Expr::Call { function, .. } if matches!(function.as_str(), "count" | "sum" | "avg" | "min" | "max"));
+    });
+    if aggregate {
+        return Err("assert requires a row predicate; aggregate first, then assert on the resulting columns".into());
+    }
+    Ok(())
+}
+
 fn outputs<'a>(
     columns: impl Iterator<Item = &'a ir::NamedExpr> + Clone,
     schema: &[ir::Field],
@@ -56,6 +73,19 @@ fn validate_relation(rel: &ir::Relation) -> Result<(), String> {
             predicate(expr, input.schema(), "filter predicate")?;
             if schema != input.schema() {
                 return Err("filter schema mismatch".into());
+            }
+        }
+        ir::Relation::Assert {
+            input,
+            predicate: expr,
+            schema,
+            ..
+        } => {
+            validate_relation(input)?;
+            predicate(expr, input.schema(), "assert predicate")?;
+            assertion_predicate(expr, input.schema())?;
+            if schema != input.schema() {
+                return Err("assert schema mismatch".into());
             }
         }
         ir::Relation::Project {

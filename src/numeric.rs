@@ -11,6 +11,9 @@ pub fn lower_plan(plan: &Relation) -> Result<Relation, String> {
         Relation::Scan { .. } => {}
         Relation::Filter {
             input, predicate, ..
+        }
+        | Relation::Assert {
+            input, predicate, ..
         } => {
             **input = lower_plan(input)?;
             *predicate = lower_expr(predicate, input.schema())?;
@@ -237,7 +240,7 @@ fn lower_expr(expr: &Expr, scope: &[Field]) -> Result<Expr, String> {
 
 /// Read annotations without reopening a normalized subtree. Physical native ADT
 /// paths no longer appear as flattened columns in the relation's logical scope.
-fn type_of(expr: &Expr, scope: &[Field]) -> Result<Type, String> {
+pub(crate) fn type_of(expr: &Expr, scope: &[Field]) -> Result<Type, String> {
     match expr {
         Expr::NumericCast {
             target, nullable, ..

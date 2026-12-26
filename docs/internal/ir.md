@@ -18,7 +18,7 @@ only its underlying expression and prevents repeated lowering from guessing the
 type of a native STRUCT field from an already-rewritten scan schema.
 
 Ordering is a property of the relational tree: `Sort` establishes it;
-`Filter`, `Project` (including lowered maps), and `Limit` preserve it;
+`Filter`, `Assert`, `Project` (including lowered maps), and `Limit` preserve it;
 `Join`, `Aggregate`, and `Distinct` clear it. Another `Sort` replaces it.
 SQL lowering tracks the effective keys in `SqlQuery.order_by`. At preserving
 subquery boundaries, it projects collision-safe hidden key columns and emits
@@ -83,6 +83,16 @@ pub enum BinaryOp {
 ## 3. Relational IR
 
 Each relation node carries an explicit output `schema` so later stages (validation, SQL shaping) know the output shape.
+
+`Assert { input, predicate, message, schema }` is an identity on successful
+validation, not a filter. Its predicate is Bool/Bool? and cannot contain aggregate
+calls. SQL compilation extracts assertions in dependency order before shaping
+the consuming SELECT. Each becomes a separate EXISTS/CASE/error preflight that
+rejects false and NULL. `CompiledQuery.assertions` carries their SQL and binding
+manifests; `result_sql()` exposes the final SELECT, while `sql` includes the
+entire BEGIN/checks/result/COMMIT script. The DuckDB runner executes the parts
+in one transaction and rolls back on error. Generic adapters must opt into this
+execution contract rather than silently omitting checks.
 
 ```rust
 pub enum Relation {

@@ -125,6 +125,22 @@ fn complete_tutorial_and_guide_queries_are_checked_and_canonically_formatted() {
 }
 
 #[test]
+fn documented_native_example_tests_execute_without_a_backend() {
+    for path in [
+        "docs/tutorial/example-tests.md",
+        "docs/how-to/write-example-tests.md",
+    ] {
+        for source in blocks(&document(path), "la") {
+            check_format(&source).unwrap();
+            assert!(
+                la::testing::run_source(&source, None).unwrap().is_success(),
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
 fn public_language_snippets_follow_the_actual_formatter() {
     let mut files = Vec::new();
     markdown_files(Path::new("docs"), &mut files);

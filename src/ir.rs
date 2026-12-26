@@ -334,7 +334,7 @@ pub enum JoinKind {
 ///
 /// Each variant represents a relational operation. Schemas are carried explicitly
 /// so later stages know the output shape at every node.
-/// Ordering is established by Sort and preserved by Filter, Project, and Limit,
+/// Ordering is established by Sort and preserved by Filter, Assert, Project, and Limit,
 /// including when Project drops/changes a sort key. Join, Aggregate, and Distinct
 /// clear ordering. SQL shaping carries hidden keys across scopes as needed;
 /// these are not logical schema fields. A later Sort replaces earlier ordering.
@@ -350,6 +350,13 @@ pub enum Relation {
     Filter {
         input: Box<Relation>,
         predicate: Expr,
+        schema: Vec<Field>,
+    },
+    /// Validate every input row before consuming this relation. Identity on success.
+    Assert {
+        input: Box<Relation>,
+        predicate: Expr,
+        message: String,
         schema: Vec<Field>,
     },
     /// Project/select named output columns.
@@ -410,7 +417,9 @@ impl Relation {
     /// Visit all scalar expressions in this plan and its inputs.
     pub fn visit_exprs(&self, visitor: &mut impl FnMut(&Expr)) {
         match self {
-            Self::Filter { predicate, .. } => predicate.visit(visitor),
+            Self::Filter { predicate, .. } | Self::Assert { predicate, .. } => {
+                predicate.visit(visitor)
+            }
             Self::Project { columns, .. } => {
                 for column in columns {
                     column.expr.visit(visitor);
@@ -441,6 +450,7 @@ impl Relation {
         match self {
             Relation::Scan { schema, .. } => schema,
             Relation::Filter { schema, .. } => schema,
+            Relation::Assert { schema, .. } => schema,
             Relation::Project { schema, .. } => schema,
             Relation::Join { schema, .. } => schema,
             Relation::Aggregate { schema, .. } => schema,
@@ -455,6 +465,7 @@ impl Relation {
         match self {
             Relation::Scan { .. } => vec![],
             Relation::Filter { input, .. } => vec![input],
+            Relation::Assert { input, .. } => vec![input],
             Relation::Project { input, .. } => vec![input],
             Relation::Join { left, right, .. } => vec![left, right],
             Relation::Aggregate { input, .. } => vec![input],
@@ -462,5 +473,10 @@ impl Relation {
             Relation::Limit { input, .. } => vec![input],
             Relation::Distinct { input, .. } => vec![input],
         }
+    }
+
+    pub fn has_assertions(&self) -> bool {
+        matches!(self, Self::Assert { .. })
+            || self.inputs().iter().any(|input| input.has_assertions())
     }
 }

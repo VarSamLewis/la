@@ -30,6 +30,9 @@ pub trait Backend {
         bindings: &crate::parameters::Bindings,
     ) -> Result<String, String> {
         bindings.check(query)?;
+        if !query.assertions.is_empty() {
+            return Err("this backend does not support assertion preflights".into());
+        }
         if !query.parameters.is_empty() {
             return Err("this backend does not support parameter binding".into());
         }

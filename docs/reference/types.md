@@ -3,6 +3,8 @@
 This page describes the type forms accepted by the current La compiler. Types
 primarily describe query row shapes and enable static checks before SQL is
 emitted. They do not create database tables or install database constraints.
+Explicit relation [assertions](operators.md#assertions) validate actual data when
+a consuming query executes; they do not change its schema or refine its types.
 
 ## Built-in scalar types
 

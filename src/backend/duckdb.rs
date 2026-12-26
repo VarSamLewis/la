@@ -25,10 +25,51 @@ impl DuckDbBackend {
             &[crate::parameters::Parameter],
         )>,
     ) -> Result<String, String> {
-        let mut statement = self
-            .connection
-            .prepare(sql)
-            .map_err(|err| format!("DuckDB query preparation failed: {err}"))?;
+        self.select_checked(sql, bindings, None)
+    }
+
+    fn select_checked(
+        &self,
+        sql: &str,
+        bindings: Option<(
+            &crate::parameters::Bindings,
+            &[crate::parameters::Parameter],
+        )>,
+        assertion: Option<&str>,
+    ) -> Result<String, String> {
+        let failure = |err: duckdb::Error| {
+            if let Some(message) = assertion {
+                let expected = format!("assertion failed: {message}");
+                if let duckdb::Error::DuckDBFailure(_, Some(detail)) = &err
+                    && detail
+                        .strip_prefix("Invalid Input Error: ")
+                        .unwrap_or(detail)
+                        == expected
+                {
+                    return expected;
+                }
+                // A predicate can itself error (e.g. overflow). Do not present
+                // that as a false predicate, or expose bound values in diagnostics.
+                let detail = if bindings.is_some() {
+                    "query failed (bound values omitted)".to_string()
+                } else {
+                    err.to_string()
+                };
+                return format!("assertion evaluation failed ({message}): {detail}");
+            }
+            if bindings.is_some() {
+                "DuckDB parameterized query failed (bound values omitted)".to_string()
+            } else {
+                format!("DuckDB query failed: {err}")
+            }
+        };
+        let mut statement = self.connection.prepare(sql).map_err(|err| {
+            if assertion.is_some() {
+                failure(err)
+            } else {
+                format!("DuckDB query preparation failed: {err}")
+            }
+        })?;
         let mut values = Vec::new();
         for index in 1..=statement.parameter_count() {
             let name = statement
@@ -53,14 +94,6 @@ impl DuckDbBackend {
                 Value::String(v) | Value::Decimal(v) => D::Text(v.clone()),
             });
         }
-        // Driver errors may include bound values. Keep those out of diagnostics.
-        let failure = |err: duckdb::Error| {
-            if bindings.is_some() {
-                "DuckDB parameterized query failed (bound values omitted)".to_string()
-            } else {
-                format!("DuckDB query failed: {err}")
-            }
-        };
         let mut rows = statement
             .query(duckdb::params_from_iter(values.iter()))
             .map_err(failure)?;
@@ -345,6 +378,12 @@ fn optimize_relation(
             input,
             predicate,
             schema,
+        }
+        | ir::Relation::Assert {
+            input,
+            predicate,
+            schema,
+            ..
         } => {
             optimize_relation(input, rewrites, selected_groups);
             rewrite_expr(predicate, rewrites);
@@ -634,6 +673,47 @@ impl Backend for DuckDbBackend {
         bindings: &crate::parameters::Bindings,
     ) -> Result<String, String> {
         bindings.check(query)?;
+        if !query.assertions.is_empty() {
+            // Separate statements prevent downstream LIMIT/filter/projection
+            // pruning from bypassing a check. A transaction gives checks and
+            // the final SELECT the same database snapshot.
+            self.connection.execute_batch("BEGIN TRANSACTION").map_err(|error| {
+                format!("could not begin assertion validation transaction (asserted queries require no active transaction): {error}")
+            })?;
+            let result = (|| {
+                for assertion in &query.assertions {
+                    let bindings = if assertion.parameters.is_empty() {
+                        None
+                    } else {
+                        Some((bindings, assertion.parameters.as_slice()))
+                    };
+                    self.select_checked(&assertion.sql, bindings, Some(&assertion.message))?;
+                }
+                let bindings = if query.parameters.is_empty() {
+                    None
+                } else {
+                    Some((bindings, query.parameters.as_slice()))
+                };
+                self.select(query.result_sql(), bindings)
+            })();
+            match result {
+                Ok(output) => {
+                    if let Err(error) = self.connection.execute_batch("COMMIT") {
+                        let _ = self.connection.execute_batch("ROLLBACK");
+                        return Err(format!(
+                            "could not commit assertion validation transaction: {error}"
+                        ));
+                    }
+                    return Ok(output);
+                }
+                Err(error) => {
+                    return match self.connection.execute_batch("ROLLBACK") {
+                        Ok(()) => Err(error),
+                        Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
+                    };
+                }
+            }
+        }
         if query.parameters.is_empty() {
             self.run(&query.sql)
         } else {

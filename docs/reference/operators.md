@@ -2,13 +2,14 @@
 
 La pipelines use `|>` to apply relational transformations in sequence. The
 compiler checks column references against the current input schema and emits a
-SQL query plan for DuckDB.
+SQL query plan for DuckDB, with separate assertion preflights when requested.
 
 ## Canonical spellings and aliases
 
 | Recommended form | Accepted aliases |
 | --- | --- |
 | `filter(predicate)` | `where`, `having` |
+| `assert(predicate, "message")` | — |
 | `select { name = expression }` | `project { name = expression }` |
 | `inner_join(right, (l, r) -> predicate)` | `join` |
 | `left_join(right, (l, r) -> predicate)` | — |
@@ -56,6 +57,47 @@ table<Sale>("SALES")
 
 `having(predicate)` is also accepted as an alias at the same pipeline position.
 SQL three-valued logic applies to nullable values.
+
+## Assertions
+
+`assert(predicate, "message")` validates every row at that pipeline position.
+Unlike `filter`, it preserves every row on success and raises a database error
+on failure. The predicate must have type `Bool` or `Bool?`; only true passes,
+so both false and NULL fail. The message must be a literal string.
+
+```la
+type Sale = { SALE_ID: Int, AMOUNT: Decimal }
+
+let sales = table<Sale>("SALES")
+|> assert(.AMOUNT >= 0, "Sale amount must be non-negative")
+
+sales |> order_by(.SALE_ID) |> limit(10)
+```
+
+The check applies to all rows in the assertion's input, not just the ten rows
+returned. Downstream filters, projections, aggregates, or empty results cannot
+hide failures. A filter or limit **before** the assertion restricts its input.
+Use a fully specified ordering when an upstream limit needs deterministic rows.
+
+An empty input passes: a row predicate does not require any rows to exist. To
+check a count or total, aggregate first, then assert on the resulting columns.
+Aggregate calls directly inside an assertion predicate are rejected.
+
+Assertions do not change the schema, refine types/nullability, install database
+constraints, or validate schema declarations automatically. A `let` binding is
+still deferred: checks run only when a query consuming it executes, and unused
+bindings are not scanned. Reusing an asserted binding in another query rechecks
+it against that query's snapshot; this is not cached validation.
+
+For DuckDB, La emits separate SQL preflights before the consuming SELECT, in one
+transaction. This prevents optimizer pruning in the consumer from bypassing a
+check. Multiple assertions run in input-dependency order, stopping at the first
+failure. Validation can scan the data separately from the result query. `parse`
+and `compile` check assertions but do not scan data; `run` and REPL queries execute
+them. Assertions are not part of backend-independent `test` blocks.
+
+See [Validate query data](../how-to/validate-query-data.md) for usage and the SQL
+translation.
 
 ## Projection
 
@@ -156,14 +198,15 @@ arguments reverses their priority. A key not wrapped in `asc(...)` or
 `desc(...)` uses ascending order. NULLs sort **last** in both ascending and
 descending order, independently of database/session defaults.
 
-La compiles the whole pipeline to SQL; it does not run each step procedurally.
+La compiles relational transformations to SQL; it does not run each step procedurally.
+Explicit assertions add the validation preflights described above.
 The pipeline's relational meaning is preserved in the generated query. Thus
 `order_by(...) |> limit(20)` means the query returns at most 20 rows from the
 requested ordering. A limit without an ordering does not specify which rows are
 chosen. The compiler or database may change the physical execution strategy
 when that preserves the query's meaning.
 
-Ordering survives `filter`/`where`/`having`, `select`/`project`/`map`, and `limit`.
+Ordering survives `filter`/`where`/`having`, `assert`, `select`/`project`/`map`, and `limit`.
 A projection can omit, rename, or transform the sort keys without changing the
 established ordering: the compiler carries the original keys internally, without
 adding output columns. A subsequent `order_by`/`sort` replaces the earlier order;

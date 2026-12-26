@@ -13,7 +13,8 @@ physical type before execution, but a declaration is not a claim that La has
 inspected every stored value.
 
 That distinction lets La check queries without scanning the database. General
-stored-data validation is a separate [deferred feature](roadmap.md), not hidden
+stored-data validation remains separate from type declarations. Explicit relation
+[assertions](../reference/operators.md#assertions) request data checks, not hidden
 work performed for each query.
 
 ## A left join introduces absence

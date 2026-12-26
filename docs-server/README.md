@@ -26,3 +26,13 @@ the repository's `docs/` directory at build time; contributor-only pages under
 
 DuckDB-Wasm is loaded as a browser dependency. Its WASM modules and workers are
 included in the build output; query execution and sample data stay client-side.
+
+## Deploy to GitHub Pages
+
+In the repository's **Settings → Pages**, set **Source** to **GitHub Actions**.
+The workflow in `.github/workflows/docs.yml` builds and deploys the site whenever
+a change is pushed or merged to `main`. It can also be run manually from the
+Actions tab.
+
+The workflow sets Vite's base path from the GitHub Pages configuration, so assets
+work under the repository's `/la/` path or a configured custom domain.

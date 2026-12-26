@@ -26,6 +26,46 @@ also checks the catalog and contracts for library callers. The standalone
 `sql::emit_sql` is explicitly a DuckDB emitter and checks contracts without
 catalog metadata; it is not a generic SQL dialect renderer.
 
+### SQL dialect boundary
+
+`sql::compile_query_with_dialect(plan, &dialect)` is the explicit, connection-free
+compilation entry point. `sql::compile_query` and `sql::emit_sql` remain compatible
+DuckDB entry points. `DuckDbBackend::compile_query` selects `DuckDbDialect`
+explicitly; no CLI behavior or generated DuckDB SQL changes are intended.
+
+Query shaping stays shared in `src/sql.rs`: clause merging, subqueries, joins,
+projection, grouping, ordering with NULLs last, and limits. Target rendering lives
+behind `SqlDialect` in `src/sql/dialect.rs`. Its hooks cover:
+
+- Target capabilities, checked before rendering each SELECT.
+- Parameter casts, numeric literals/conversions, and checked integer sums.
+- Function calls (including `to_float`) and embedded NUL character rendering.
+- Runtime errors, assertion preflight statements, ADT construction, and field access.
+
+The selected dialect is passed through nested subqueries and assertion extraction,
+so preflights and the consuming query use the same target. Parameter collection,
+assertion dependency ordering, and value-free manifests remain shared. Dialect
+hooks receive rendered SQL fragments, not external parameter values. The current
+parameter declarations, validation, and placeholder encoding remain unchanged;
+this refactor does not generalize parameter type limits to every future engine.
+
+Every dialect hook is required; a new implementation must preserve La's semantics
+or return an error rather than inheriting DuckDB-specific syntax. Capabilities
+describe the adapter's implemented behavior, not optimistic native engine support.
+Catalog-aware contract checks and transactional preflight execution are still the
+responsibility of the backend, not the dialect.
+
+This is the first SQLite preparation step, **not SQLite support**. DuckDB remains
+the only implemented dialect and connector. Next steps are a SQLite driver and
+catalog adapter, semantic-preserving rendering (or explicit rejection), CLI/REPL
+backend selection, and cross-engine execution tests. There is no `sqlite-backend`
+Cargo feature or `--backend` CLI flag yet.
+
+`tests/sql_dialects.rs` covers explicit/legacy DuckDB equivalence across example
+queries, target-specific contract checks, nested/preflight hook routing, and
+propagation of unsupported assertion and ADT runtime-error diagnostics. These
+tests also run with `cargo test --no-default-features`.
+
 The shared contract checker never changes the logical plan's types or weakens
 Decimal into Float. Canonical numeric lowering makes the existing language
 promotion rules explicit with `NumericCast` nodes and encodes integer sums with

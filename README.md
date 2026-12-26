@@ -16,6 +16,10 @@ list and [roadmap](docs/explanation/roadmap.md) for priorities and deferred work
 The current scope is query-only, with DuckDB stabilization ahead of additional
 backends or language expansion.
 
+SQLite preparation has started with an explicit SQL dialect interface and shared
+query shaping. DuckDB is still the only executable backend; SQLite and CLI backend
+selection are not available yet. See the [backend contributor notes](docs/internal/backend-contracts.md#sql-dialect-boundary).
+
 ## Language at a glance
 
 La treats data as something that flows through composable transformations:

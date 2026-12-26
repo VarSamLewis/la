@@ -506,7 +506,7 @@ impl Backend for DuckDbBackend {
         &self,
         plan: &ir::Relation,
     ) -> Result<crate::parameters::CompiledQuery, String> {
-        crate::sql::compile_query(plan)
+        crate::sql::compile_query_with_dialect(plan, &crate::sql::dialect::DuckDbDialect)
     }
     fn capabilities(&self) -> super::capabilities::BackendCapabilities {
         super::capabilities::BackendCapabilities::DUCKDB
@@ -515,7 +515,7 @@ impl Backend for DuckDbBackend {
     fn emit_sql(&self, plan: &ir::Relation) -> Result<String, String> {
         self.check_catalog(std::slice::from_ref(plan))?;
         self.check_contracts(std::slice::from_ref(plan))?;
-        crate::sql::emit_sql(plan)
+        self.compile_query(plan).map(|query| query.sql)
     }
 
     fn numeric_catalog(

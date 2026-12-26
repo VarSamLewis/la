@@ -11,25 +11,40 @@
 
 use crate::ir;
 
+pub mod dialect;
+use dialect::{DuckDbDialect, SqlDialect};
+
 /// Compile a value-free SQL template with its typed binding manifest.
 pub fn compile_query(relation: &ir::Relation) -> Result<crate::parameters::CompiledQuery, String> {
-    if !relation.has_assertions() {
-        return compile_select(relation);
-    }
-    let mut assertions = Vec::new();
-    let relation = extract_assertions(relation, &mut assertions)?;
-    compile_select(&relation)?.with_assertions(assertions)
+    compile_query_with_dialect(relation, &DuckDbDialect)
 }
 
-fn compile_select(relation: &ir::Relation) -> Result<crate::parameters::CompiledQuery, String> {
-    let query = shape_checked_query(relation)?;
+/// Compile using an explicit target dialect; no database connection is required.
+/// A dialect must preserve La's contracts or reject unsupported operations.
+pub fn compile_query_with_dialect(
+    relation: &ir::Relation,
+    dialect: &dyn SqlDialect,
+) -> Result<crate::parameters::CompiledQuery, String> {
+    if !relation.has_assertions() {
+        return compile_select(relation, dialect);
+    }
+    let mut assertions = Vec::new();
+    let relation = extract_assertions(relation, &mut assertions, dialect)?;
+    compile_select(&relation, dialect)?.with_assertions(assertions)
+}
+
+fn compile_select(
+    relation: &ir::Relation,
+    dialect: &dyn SqlDialect,
+) -> Result<crate::parameters::CompiledQuery, String> {
+    let query = shape_checked_query(relation, dialect)?;
     let mut parameters = Vec::new();
     query.visit_exprs(&mut |expr| {
         if let ir::Expr::Parameter(p) = expr {
             parameters.push(p.clone());
         }
     });
-    let mut sql = render_query(&query)?;
+    let mut sql = render_query(&query, dialect)?;
     sql.push(';');
     crate::parameters::CompiledQuery::new(sql, parameters)
 }
@@ -40,6 +55,7 @@ fn compile_select(relation: &ir::Relation) -> Result<crate::parameters::Compiled
 fn extract_assertions(
     relation: &ir::Relation,
     assertions: &mut Vec<crate::parameters::AssertionQuery>,
+    dialect: &dyn SqlDialect,
 ) -> Result<ir::Relation, String> {
     if let ir::Relation::Assert {
         input,
@@ -54,7 +70,7 @@ fn extract_assertions(
         // Native ADT paths carry trusted type annotations after physical
         // rewriting and cannot be rechecked as flattened logical columns.
         crate::validate::assertion_predicate(predicate, input.schema())?;
-        let input = extract_assertions(input, assertions)?;
+        let input = extract_assertions(input, assertions, dialect)?;
         // CASE explicitly treats false and NULL as failures, without relying on
         // SQL NOT (which would discard NULL in WHERE).
         let violations = ir::Relation::Filter {
@@ -68,14 +84,12 @@ fn extract_assertions(
                 else_expr: Box::new(ir::Expr::Literal(ir::Literal::Bool(true))),
             },
         };
-        let query = compile_select(&violations)?;
-        let message_sql = render_expr(&ir::Expr::Literal(ir::Literal::String(format!(
-            "assertion failed: {message}"
-        ))))?;
-        let sql = format!(
-            "SELECT CASE WHEN EXISTS (\n{}\n) THEN error({message_sql}) ELSE TRUE END AS la_assertion_passed;",
-            query.sql.trim_end_matches(';')
-        );
+        let query = compile_select(&violations, dialect)?;
+        let message_sql = render_expr(
+            &ir::Expr::Literal(ir::Literal::String(format!("assertion failed: {message}"))),
+            dialect,
+        )?;
+        let sql = dialect.assertion(&query.sql, &message_sql)?;
         let assertion = crate::parameters::AssertionQuery {
             sql,
             parameters: query.parameters,
@@ -90,8 +104,8 @@ fn extract_assertions(
     match &mut relation {
         ir::Relation::Scan { .. } => {}
         ir::Relation::Join { left, right, .. } => {
-            **left = extract_assertions(left, assertions)?;
-            **right = extract_assertions(right, assertions)?;
+            **left = extract_assertions(left, assertions, dialect)?;
+            **right = extract_assertions(right, assertions, dialect)?;
         }
         ir::Relation::Filter { input, .. }
         | ir::Relation::Project { input, .. }
@@ -99,7 +113,7 @@ fn extract_assertions(
         | ir::Relation::Sort { input, .. }
         | ir::Relation::Limit { input, .. }
         | ir::Relation::Distinct { input, .. } => {
-            **input = extract_assertions(input, assertions)?;
+            **input = extract_assertions(input, assertions, dialect)?;
         }
         ir::Relation::Assert { .. } => unreachable!("assert handled above"),
     }
@@ -112,11 +126,14 @@ pub fn emit_sql(relation: &ir::Relation) -> Result<String, String> {
     compile_query(relation).map(|query| query.sql)
 }
 
-fn shape_checked_query(relation: &ir::Relation) -> Result<SqlQuery, String> {
+fn shape_checked_query(
+    relation: &ir::Relation,
+    dialect: &dyn SqlDialect,
+) -> Result<SqlQuery, String> {
     let relation = crate::numeric::lower_plan(relation)?;
     crate::backend::contracts::check_contracts(
         std::slice::from_ref(&relation),
-        crate::backend::capabilities::BackendCapabilities::DUCKDB,
+        dialect.capabilities(),
         &crate::backend::contracts::NumericCatalog::default(),
     )
     .map_err(|diagnostic| diagnostic.to_string())?;
@@ -583,7 +600,7 @@ fn subquery_alias(relation: &ir::Relation) -> String {
 // ---------------------------------------------------------------------------
 
 /// Render a shaped SQL query into a SQL string (without trailing semicolon).
-fn render_query(query: &SqlQuery) -> Result<String, String> {
+fn render_query(query: &SqlQuery, dialect: &dyn SqlDialect) -> Result<String, String> {
     let mut sql = String::new();
     if query.distinct {
         sql.push_str("SELECT DISTINCT\n");
@@ -601,7 +618,7 @@ fn render_query(query: &SqlQuery) -> Result<String, String> {
         SelectList::Items(items) => {
             for (i, item) in items.iter().enumerate() {
                 sql.push_str("    ");
-                sql.push_str(&render_select_item(item)?);
+                sql.push_str(&render_select_item(item, dialect)?);
                 if i + 1 < items.len() {
                     sql.push(',');
                 }
@@ -611,30 +628,30 @@ fn render_query(query: &SqlQuery) -> Result<String, String> {
     }
 
     sql.push_str("FROM ");
-    sql.push_str(&render_from(&query.from)?);
+    sql.push_str(&render_from(&query.from, dialect)?);
 
     if let Some(pred) = &query.where_clause {
         sql.push_str("\nWHERE ");
-        sql.push_str(&render_expr(pred)?);
+        sql.push_str(&render_expr(pred, dialect)?);
     }
     if !query.group_by.is_empty() {
         let items: Vec<String> = query
             .group_by
             .iter()
-            .map(render_expr)
+            .map(|expr| render_expr(expr, dialect))
             .collect::<Result<_, _>>()?;
         sql.push_str("\nGROUP BY ");
         sql.push_str(&items.join(", "));
     }
     if let Some(pred) = &query.having {
         sql.push_str("\nHAVING ");
-        sql.push_str(&render_expr(pred)?);
+        sql.push_str(&render_expr(pred, dialect)?);
     }
     if !query.order_by.is_empty() {
         let items: Vec<String> = query
             .order_by
             .iter()
-            .map(render_order_item)
+            .map(|item| render_order_item(item, dialect))
             .collect::<Result<_, _>>()?;
         sql.push_str("\nORDER BY ");
         sql.push_str(&items.join(", "));
@@ -647,15 +664,15 @@ fn render_query(query: &SqlQuery) -> Result<String, String> {
     Ok(sql)
 }
 
-fn render_select_item(item: &SelectItem) -> Result<String, String> {
-    let expr = render_expr(&item.expr)?;
+fn render_select_item(item: &SelectItem, dialect: &dyn SqlDialect) -> Result<String, String> {
+    let expr = render_expr(&item.expr, dialect)?;
     match &item.alias {
         Some(alias) => Ok(format!("{expr} AS {alias}")),
         None => Ok(expr),
     }
 }
 
-fn render_from(from: &FromSource) -> Result<String, String> {
+fn render_from(from: &FromSource, dialect: &dyn SqlDialect) -> Result<String, String> {
     match from {
         FromSource::Table { name, alias } => Ok(format!("{name} {alias}")),
         FromSource::Join {
@@ -664,24 +681,24 @@ fn render_from(from: &FromSource) -> Result<String, String> {
             kind,
             condition,
         } => {
-            let left_sql = render_from(left)?;
-            let right_sql = render_from(right)?;
+            let left_sql = render_from(left, dialect)?;
+            let right_sql = render_from(right, dialect)?;
             let join_kw = match kind {
                 ir::JoinKind::Inner => "INNER JOIN",
                 ir::JoinKind::Left => "LEFT JOIN",
             };
-            let cond = render_expr(condition)?;
+            let cond = render_expr(condition, dialect)?;
             Ok(format!("{left_sql}\n{join_kw} {right_sql}\n    ON {cond}"))
         }
         FromSource::Subquery { query, alias } => {
-            let inner = render_query(query)?;
+            let inner = render_query(query, dialect)?;
             Ok(format!("(\n{inner}\n) {alias}"))
         }
     }
 }
 
-fn render_order_item(item: &OrderItem) -> Result<String, String> {
-    let expr = render_expr(&item.expr)?;
+fn render_order_item(item: &OrderItem, dialect: &dyn SqlDialect) -> Result<String, String> {
+    let expr = render_expr(&item.expr, dialect)?;
     let dir = match item.direction {
         ir::SortDirection::Asc => "ASC",
         ir::SortDirection::Desc => "DESC",
@@ -690,34 +707,21 @@ fn render_order_item(item: &OrderItem) -> Result<String, String> {
 }
 
 /// Render a scalar IR expression as SQL.
-fn render_expr(expr: &ir::Expr) -> Result<String, String> {
+fn render_expr(expr: &ir::Expr, dialect: &dyn SqlDialect) -> Result<String, String> {
     match expr {
         ir::Expr::Parameter(p) => {
             p.validate()?;
-            Ok(format!("CAST({} AS {})", p.placeholder(), p.sql_type()?))
+            dialect.parameter(p)
         }
-        ir::Expr::NumericCast { expr, target, .. } => Ok(format!(
-            "CAST({} AS {})",
-            render_expr(expr)?,
-            match target {
-                ir::NumericType::Int64 => "BIGINT",
-                ir::NumericType::Float64 => "DOUBLE",
-            }
-        )),
-        ir::Expr::CheckedIntSum { expr } => Ok(format!(
-            "CAST(SUM(CAST({} AS HUGEINT)) AS BIGINT)",
-            render_expr(expr)?
-        )),
+        ir::Expr::NumericCast { expr, target, .. } => {
+            dialect.numeric_cast(&render_expr(expr, dialect)?, target)
+        }
+        ir::Expr::CheckedIntSum { expr } => dialect.checked_int_sum(&render_expr(expr, dialect)?),
         ir::Expr::Column { relation, name } => Ok(format!("{relation}.{name}")),
         ir::Expr::Literal(lit) => Ok(match lit {
-            ir::Literal::Int(v) => format!("CAST('{v}' AS BIGINT)"),
-            ir::Literal::Decimal(v) => {
-                let (whole, fraction) = v.split_once('.').ok_or("invalid decimal literal")?;
-                let scale = fraction.len();
-                let precision = (whole.trim_start_matches('0').len() + scale).max(1);
-                format!("CAST('{v}' AS DECIMAL({precision},{scale}))")
+            ir::Literal::Int(_) | ir::Literal::Decimal(_) | ir::Literal::Float(_) => {
+                return dialect.numeric_literal(lit);
             }
-            ir::Literal::Float(v) => format!("CAST('{v}' AS DOUBLE)"),
             ir::Literal::Null => "NULL".to_string(),
             ir::Literal::Bool(v) => {
                 if *v {
@@ -732,26 +736,19 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
                 s.split('\0')
                     .map(|part| format!("'{}'", part.replace('\'', "''")))
                     .collect::<Vec<_>>()
-                    .join(" || chr(0) || ")
+                    .join(&format!(" || {} || ", dialect.nul_character()?))
             ),
             ir::Literal::String(s) => format!("'{}'", s.replace('\'', "''")),
         }),
         ir::Expr::Call { function, args } => {
-            let args_sql: Vec<String> = args.iter().map(render_expr).collect::<Result<_, _>>()?;
-            if function == "to_float" {
-                if args_sql.len() != 1 {
-                    return Err("to_float expects 1 argument".into());
-                }
-                return Ok(format!("CAST({} AS DOUBLE)", args_sql[0]));
-            }
-            Ok(format!(
-                "{}({})",
-                function.to_uppercase(),
-                args_sql.join(", ")
-            ))
+            let args_sql: Vec<String> = args
+                .iter()
+                .map(|expr| render_expr(expr, dialect))
+                .collect::<Result<_, _>>()?;
+            dialect.call(function, &args_sql)
         }
         ir::Expr::Unary { op, expr } => {
-            let expr = render_expr(expr)?;
+            let expr = render_expr(expr, dialect)?;
             let op = match op {
                 ir::UnaryOp::Not => "NOT",
                 ir::UnaryOp::Plus => "+",
@@ -760,8 +757,8 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
             Ok(format!("({op} {expr})"))
         }
         ir::Expr::Binary { op, left, right } => {
-            let left = render_expr(left)?;
-            let right = render_expr(right)?;
+            let left = render_expr(left, dialect)?;
+            let right = render_expr(right, dialect)?;
             let op = match op {
                 ir::BinaryOp::Eq => "=",
                 ir::BinaryOp::NotEq => "!=",
@@ -783,7 +780,7 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
             arms,
             invalid,
         } => {
-            let subject = render_expr(subject)?;
+            let subject = render_expr(subject, dialect)?;
             let simple = arms
                 .iter()
                 .all(|arm| arm.variant.is_some() && arm.guard.is_none());
@@ -803,7 +800,11 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
                             .as_ref()
                             .map(|variant| format!("{subject} = '{}'", variant.replace('\'', "''")))
                     };
-                    let guard = arm.guard.as_ref().map(render_expr).transpose()?;
+                    let guard = arm
+                        .guard
+                        .as_ref()
+                        .map(|expr| render_expr(expr, dialect))
+                        .transpose()?;
                     match (variant_condition, guard) {
                         (Some(variant), Some(guard)) => format!("({variant}) AND ({guard})"),
                         (Some(variant), None) => variant,
@@ -813,7 +814,7 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
                 };
                 sql.push_str(&format!(
                     " WHEN {condition} THEN {}",
-                    render_expr(&arm.value)?
+                    render_expr(&arm.value, dialect)?
                 ));
             }
             if simple {
@@ -823,8 +824,9 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
             }
             if let Some(invalid) = invalid {
                 Ok(format!(
-                    "CASE WHEN {} THEN error('invalid ADT value') ELSE ({sql}) END",
-                    render_expr(invalid)?
+                    "CASE WHEN {} THEN {} ELSE ({sql}) END",
+                    render_expr(invalid, dialect)?,
+                    dialect.runtime_error("'invalid ADT value'")?
                 ))
             } else {
                 Ok(sql)
@@ -835,11 +837,11 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
             for (condition, value) in arms {
                 sql.push_str(&format!(
                     " WHEN {} THEN {}",
-                    render_expr(condition)?,
-                    render_expr(value)?
+                    render_expr(condition, dialect)?,
+                    render_expr(value, dialect)?
                 ));
             }
-            sql.push_str(&format!(" ELSE {} END", render_expr(else_expr)?));
+            sql.push_str(&format!(" ELSE {} END", render_expr(else_expr, dialect)?));
             Ok(sql)
         }
         ir::Expr::Construct {
@@ -850,38 +852,20 @@ fn render_expr(expr: &ir::Expr) -> Result<String, String> {
         } => {
             let fields = fields
                 .iter()
-                .map(|(name, value)| Ok(format!("{} := {}", name, render_expr(value)?)))
+                .map(|(name, value)| Ok((name.clone(), render_expr(value, dialect)?)))
                 .collect::<Result<Vec<_>, String>>()?;
-            let payload_variants = adt_variants
-                .iter()
-                .map(|adt_variant| {
-                    if adt_variant.name == *variant {
-                        Ok(format!(
-                            "{} := struct_pack({})",
-                            adt_variant.name,
-                            fields.join(", ")
-                        ))
-                    } else {
-                        Ok(format!("{} := NULL", adt_variant.name))
-                    }
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(format!(
-                "struct_pack(tag := '{}', payload := struct_pack({}))",
-                variant.replace('\'', "''"),
-                payload_variants.join(", ")
-            ))
+            dialect.construct(variant, &fields, adt_variants)
         }
         ir::Expr::IsNull { expr, negated } => Ok(format!(
             "{} IS {}NULL",
-            render_expr(expr)?,
+            render_expr(expr, dialect)?,
             if *negated { "NOT " } else { "" }
         )),
         ir::Expr::FieldAccess { expr, field, .. } => {
-            Ok(format!("({}).{}", render_expr(expr)?, field))
+            dialect.field_access(&render_expr(expr, dialect)?, field)
         }
-        ir::Expr::PatternBinding { expr, .. } => render_expr(expr),
-        ir::Expr::TypeAnnotation { expr, .. } => render_expr(expr),
+        ir::Expr::PatternBinding { expr, .. } => render_expr(expr, dialect),
+        ir::Expr::TypeAnnotation { expr, .. } => render_expr(expr, dialect),
     }
 }
 

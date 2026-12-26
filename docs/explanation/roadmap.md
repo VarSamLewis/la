@@ -76,7 +76,7 @@ Each requires a separate design before implementation.
 | DDL and migrations | Queries against existing tables; setup is external | Any schema/constraint generation or migration tooling needs its own decision. Query-only La does not require it. |
 | Stored-data validation | Explicit relation `assert` checks, trusted scalar declarations, catalog metadata checks, and match-time ADT validation | Automatic input-data validation and type refinements remain deferred. No validation scans are added unless requested with `assert`. |
 | State-machine model checking | No state-transition testing framework | Revisit only once CRUD operations are supported, to explore modeled transitions and invariants. Not part of the near-term query-testing work. |
-| Additional database backends | DuckDB execution plus reference capability profiles | Stabilize DuckDB before adding another connector; no second backend is selected or scheduled. |
+| Additional database backends | DuckDB execution, an explicit SQL dialect boundary, and reference capability profiles | SQLite preparation has started with shared query shaping and separate DuckDB rendering. SQLite execution, catalog checks, semantic adaptation, and CLI/REPL backend selection remain unimplemented. |
 | Runtime function values | Static higher-order calls, lambdas, closures, and specialization | **Out of scope for now**, rather than an ordinary implementation backlog item. |
 | General-purpose runtime | Compilation to SQL, with database-owned execution | **Out of current scope.** No La VM, evaluator for row-dependent query logic, or replacement database engine is planned. |
 

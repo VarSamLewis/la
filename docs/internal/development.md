@@ -89,6 +89,14 @@ cargo fmt --check
 
 ## Repository layout
 
+SQL query shaping is shared in `src/sql.rs`. Target-specific rendering is exposed
+through `SqlDialect` in `src/sql/dialect.rs`; `DuckDbDialect` is the only current
+implementation. Library callers can select a dialect explicitly with
+`sql::compile_query_with_dialect`, while existing compilation APIs default to
+DuckDB. See [backend contracts](backend-contracts.md#sql-dialect-boundary) for the
+adapter responsibilities and remaining SQLite work. Dialect regression tests
+live in `tests/sql_dialects.rs` and do not require a native database library.
+
 CLI arguments and help are implemented directly in `src/main.rs` using
 `std::env::args`; there is no CLI argument-parsing dependency. `rustyline` provides
 the REPL editor, while `winnow` parses La source, not command-line arguments.

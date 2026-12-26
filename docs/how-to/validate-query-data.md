@@ -25,7 +25,32 @@ installed.
 
 `la parse sales.la` checks the predicate's type. `la compile --db data.duckdb sales.la`
 also checks catalog/contracts and emits SQL, but does not scan stored values.
-The complete runnable example is [`examples/assertions.la`](../../examples/assertions.la).
+The included [`examples/assertions.la`](../../examples/assertions.la) demonstrates
+both a passing assertion and an intentionally failing one; see below before
+running the whole file.
+
+## Run the intentional failure example
+
+Against the prepared example database, run from the repository root:
+
+```sh
+la run examples/assertions.la examples/v0.duckdb
+```
+
+The first query requires non-negative sale amounts. The second deliberately
+requires every amount to be below 10, which is false for the sample data. It
+exits 1 and reports the message once:
+
+```text
+[FAIL] Execution
+examples/assertions.la: error: [exec] query 2: assertion failed: Intentional failure: every sale must be below 10
+```
+
+Comment out the final query to run only the passing example. `run` displays result
+tables only after every query succeeds, so a later failure also suppresses the
+display of earlier results. A predicate evaluation error, such as arithmetic
+overflow, is reported as `assertion evaluation failed` with its cause rather than
+as a false predicate; bound values remain omitted from diagnostics.
 
 ## Choose the validation boundary
 

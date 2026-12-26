@@ -37,8 +37,8 @@ exact accepted forms. Future work is listed separately in the [roadmap](roadmap.
 | Recursion | Compile-time evaluation with constant arguments | Row-dependent recursion is not supported. |
 | Physical ADT storage | Portable flattened columns and compatible DuckDB STRUCT layouts | Native storage is a backend optimization, not a different logical type system. |
 | Backend checks | Catalog compatibility and semantic capability checks with descriptive errors | Reference profiles for other databases are not connectors or claims of full support. |
-| Tooling | Backend-independent parse/check, explicit formatting/check mode, SQL compilation, execution, and a stateful REPL | REPL declaration rollback is not a database transaction. |
-| Example tests | Named `test` blocks, local bindings, Boolean `expect` checks, and `la test` for files or directories | Backend-independent evaluator for Int, Bool, and String scalar functions; no database access, division, relation fixtures, or property generation. |
+| Tooling | Backend-independent parse/check, explicit formatting/check mode, SQL compilation, execution, a stateful REPL, and global/per-command help | REPL declaration rollback is not a database transaction. |
+| Example tests | Named `test` blocks, local bindings, Boolean `expect` checks, and recursive `.la` discovery through `la test <path>` | All tests run in independent file scopes. Evaluator supports Int, Bool, and String scalar functions, not database access, division, relation fixtures, or property generation. |
 | Names and aliases | Case-sensitive La names; canonical operator spellings with accepted aliases | SQL-visible output names and join aliases must not collide ignoring SQL identifier case. |
 
 For details, see [syntax](../reference/syntax.md), [types](../reference/types.md),
@@ -78,9 +78,14 @@ assertions, and future property-based tests, are described in
    contracts. Unsupported exactness, numeric ranges, or operation behavior cause
    a diagnostic, not a silent switch to approximate values.
 3. **Emit SQL:** shape the plan into queries and subqueries with explicit
-   conversions, checked sums, and ordering where required.
+   conversions, checked sums, and ordering where required. Assertions add
+   standalone validation preflights before the result SELECT.
 4. **Execute when requested:** `compile` emits SQL; `run` and REPL queries also
    execute it in DuckDB. Merely defining a relation binding does not run it.
+
+`la test` shares the parser and checker but follows a different execution path:
+it evaluates concrete scalar examples without emitting or executing SQL. Directory
+discovery is runner-side filesystem traversal, not a new language capability.
 
 The [CLI reference](../reference/cli.md) describes stages and outputs. For
 compiler internals, see [IR](../internal/ir.md), [physical lowering](../internal/lowering.md),

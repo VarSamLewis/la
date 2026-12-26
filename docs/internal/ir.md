@@ -42,8 +42,12 @@ left-join null extension still happens only in the join's output schema.
 pub enum Type {
     Int,
     Decimal,
+    Float,
+    Nullable(Box<Type>),
     Bool,
     String,
+    Enum(String),
+    Adt(String),
 }
 
 pub struct Field {
@@ -55,9 +59,16 @@ pub struct Field {
 
 Notes:
 - `Field.relation` makes column references explicit after joins/projections.
-- This is a small v0 subset; more types (Float/Date/Timestamp/Option/List/etc.) can be added later.
+- Nullability is explicit through `Nullable`; general Option/List types, dates,
+  and timestamps remain deferred. Float, enum, and payload ADT types are implemented.
 
 ## 2. Scalar expression IR
+
+The expression outline below shows the core subset, not the complete enum. The
+implementation additionally includes typed parameters, unary operators,
+null checks, CASE/if expressions, ADT construction and field access, pattern
+bindings, type annotations, and the numeric nodes described above. See
+`src/ir.rs` for the complete representation.
 
 ```rust
 pub enum Expr {
@@ -69,8 +80,12 @@ pub enum Expr {
 
 pub enum Literal {
     Int(i64),
+    Decimal(String),
+    Float(String),
     String(String),
     Bool(bool),
+    Null,
+    Enum { ty: String, variant: String },
 }
 
 pub enum BinaryOp {
@@ -106,6 +121,12 @@ pub enum Relation {
         predicate: Expr,
         schema: Vec<Field>,
     },
+    Assert {
+        input: Box<Relation>,
+        predicate: Expr,
+        message: String,
+        schema: Vec<Field>,
+    },
     Project {
         input: Box<Relation>,
         columns: Vec<NamedExpr>,
@@ -134,6 +155,10 @@ pub enum Relation {
         count: usize,
         schema: Vec<Field>,
     },
+    Distinct {
+        input: Box<Relation>,
+        schema: Vec<Field>,
+    },
 }
 
 pub struct NamedExpr {
@@ -154,10 +179,13 @@ pub enum JoinKind { Inner, Left }
 `Relation` also provides helpers:
 - `schema()` - output schema for the node.
 - `inputs()` - child relations for recursive traversal.
+- `visit_exprs()` - visit scalar expressions, including assertion predicates.
+- `has_assertions()` - determine whether the plan needs validation preflights.
 
 ## 4. Example IR (v0 aggregate query)
 
-Given the v0 La source in `syntax.md`, the compiler constructs an IR equivalent to:
+The join and average in [`examples/v0.la`](../../examples/v0.la) produce a
+plan with this structure (other outputs and numeric normalization are omitted):
 
 ```rust
 let joined = Relation::Join {
@@ -193,4 +221,6 @@ let query = Relation::Aggregate {
 
 - **IR/lowering/validation** decide relational meaning and type/shape correctness.
 - **SQL shaping** (`src/sql.rs`) converts IR to a `SqlQuery` shape (SELECT/FROM/WHERE/GROUP BY/ORDER BY/LIMIT) and renders it.
-- This separation allows future SQL clause merging/simplification without changing relational planning semantics.
+- SQL shaping performs conservative clause merging and inserts subqueries where
+  needed without changing relational planning semantics. Assertions are extracted
+  into preflights before the consuming SELECT is shaped.

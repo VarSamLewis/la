@@ -29,12 +29,14 @@ the database execution boundary instead; property-based tests can wait.
 
 | Order | Feature | Design focus | Current status |
 | --- | --- | --- | --- |
-| 1 | Example tests | Concrete function inputs and `expect` checks, evaluated without SQL or a database. | Implemented for Int, Bool, and String scalar functions through `la test`; relational fixtures and other types remain deferred. |
+| 1 | Example tests | Concrete function inputs and `expect` checks, evaluated without SQL or a database. | Implemented for Int, Bool, and String scalar functions. `la test <path>` runs all tests in one file or recursively discovers a directory; relational fixtures and other types remain deferred. |
 | 2 | Data assertions | Constraints applied to relation bindings and enforced through SQL at an explicit validation boundary. | Implemented as `assert(predicate, "message")` with transactional preflights when a consuming query executes. No schema/type refinements or automatic scans. |
-| 3 | Property-based tests | Generated inputs and reusable expectations, reproducible seeds, and shrinking to small failing examples. | Deferred until after example tests. |
+| 3 | Property-based tests | Generated inputs and reusable expectations, reproducible seeds, and shrinking to small failing examples. | Deferred. Example tests are implemented, but generators, shrinking, and property syntax are not. |
 
-The test foundation provides bounded scalar evaluation, local scope isolation,
-and failure reporting. See [Testing direction](testing.md) for the intended semantics
+The test foundation provides bounded scalar evaluation, independent per-file
+scopes, sorted directory discovery, source-located failures, and combined
+reporting. It shares parsing and type checking with the query compiler, but does
+not execute generated SQL. See [Testing direction](testing.md) for the semantics
 and boundaries. Testing work supports the stabilization gate above; it does not
 replace defining the language's semantics.
 

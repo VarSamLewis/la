@@ -51,6 +51,10 @@ discovery; `.gitignore` rules are not interpreted. Malformed `.la` files and rea
 errors are reported as errors rather than silently skipped. Test code itself
 still has no filesystem or database access.
 
+All tests in the requested file or directory run; there is no test-name filter.
+Use a file path or a smaller directory to limit the run. `la test --help` explains
+the accepted path and discovery behavior without reading source or opening a database.
+
 ## Diagnose a failure
 
 Change an expectation to `expect double(3) == 7`. The failure reports its source
@@ -64,15 +68,21 @@ cannot be redeclared or shadow functions.
 
 ## Stay within the supported subset
 
-Use Int, Bool, and String functions, local bindings, conditionals, integer
-addition/subtraction/multiplication, comparisons, and Boolean operators.
-Expectations must return Bool. Recursive functions need a return annotation and
-must stay within the evaluation limits.
+The evaluator's supported subset is smaller than La's SQL-backed query language:
 
-Division, Float/Decimal operations, NULLs, ADTs, built-in calls, higher-order
-functions, relation fixtures, and database access are not supported yet. Pass
-concrete inputs instead of external `param` values. There is no backend fallback.
-See [example-test semantics](../reference/syntax.md#example-tests) for exact limits.
+| Supported in test expressions | Not supported yet |
+| --- | --- |
+| Int, Bool, and String values and scalar function signatures | Decimal, Float, NULLs, nullable signatures, records, and ADTs |
+| Integer `+`, `-`, `*`, comparisons, and Boolean operators | Division, built-in function calls, and pattern matching |
+| Local `let` bindings, `if`, user-defined scalar calls, and bounded recursion | Higher-order functions, closures, relation fixtures, and relational operators |
+| Concrete inputs supplied in the test | External `param` values, database/filesystem access, and property-based generation |
+
+Expectations must return Bool. Recursive functions need a return annotation.
+Each test has a shared budget of 10,000 expression evaluations and at most 64
+nested function calls; these are resource limits, not proofs of termination.
+Unsupported constructs are rejected even in untaken branches or transitively
+called functions. There is no backend fallback. See
+[example-test semantics](../reference/syntax.md#example-tests) for the exact contract.
 
 `la parse double.la` checks types but does not execute expectations. Neither
 `compile` nor `run` executes tests. A passing example test checks La-level logic

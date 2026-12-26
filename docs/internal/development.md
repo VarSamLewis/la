@@ -93,6 +93,14 @@ CLI arguments and help are implemented directly in `src/main.rs` using
 `std::env::args`; there is no CLI argument-parsing dependency. `rustyline` provides
 the REPL editor, while `winnow` parses La source, not command-line arguments.
 
+Native test discovery and execution live in `src/testing.rs`: `run_path` traverses
+directories, the shared parser identifies test declarations, and test-bearing
+sources go through `check::check_source_quiet` before evaluation. Files without
+tests are skipped after syntax parsing. `src/eval.rs` supplies the bounded scalar
+evaluator used both by tests and compiler constant evaluation; SQL query
+execution remains in the backend. `tests/test-discovery.rs` covers recursive
+discovery, exclusions, file isolation, combined reporting, and CLI exit status.
+
 - `src/` — compiler: parser, AST, checking, validation, IR, lowering, SQL
   emission, DuckDB backend, shared scalar evaluator, example-test runner, CLI.
 - `examples/` — runnable La sources used by docs and tests.

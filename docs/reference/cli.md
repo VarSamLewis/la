@@ -124,12 +124,15 @@ All tests in the requested file or directory run. Test bodies in each test-beari
 file are checked before that file's tests execute. A source with tests does not
 require a query expression. See the
 [test syntax and supported subset](syntax.md#example-tests).
+There are no test-specific selection flags. To limit a run, pass a file or a
+smaller directory; shared `--help`/`-h` and `--verbose` remain available.
 
 Tests run in source order using the La evaluator, without SQL generation, SQL
 artifacts, or a database connection. Top-level queries in the same source are
 checked but not executed. Failed expectations and evaluation errors stop that
 test, not subsequent tests. Output distinguishes PASS, FAIL, and ERROR and
-includes one combined summary; failures include the statement location and observed values.
+includes one combined summary; failures include the statement location and
+observed values.
 Directory discovery qualifies test names with their source paths and preserves
 source order within each file. A failing or invalid file does not prevent later
 files from running. File/discovery errors contribute to the error count.
@@ -171,7 +174,8 @@ Queries containing `assert` compile into transactional SQL scripts: standalone
 assertion checks precede the result SELECT. `compile` emits these checks without
 executing them. `run` and consuming REPL queries execute them in one snapshot,
 returning only the final query result and rolling back on failure. An assertion
-failure exits 1 for `run` or returns an error to the REPL prompt. Parameters used
+failure exits 1 for `run` or returns an error to the REPL prompt. The transaction
+boundary is one asserted query, not the entire source file. Parameters used
 only by a check are still required and appear in the query's parameter manifest.
 See [Validate query data](../how-to/validate-query-data.md).
 
@@ -179,6 +183,16 @@ See [Validate query data](../how-to/validate-query-data.md).
 `target/<source-stem>.sql` relative to the working directory, creating `target/`
 if needed. Sources with the same file stem share that artifact name. The REPL
 prints results but does not write SQL artifacts.
+
+`run` displays result tables only after all queries in the file succeed. On an
+execution failure, it prints the message once, with source-file and query-number
+context where applicable. The intentionally failing second query in
+[`examples/assertions.la`](../../examples/assertions.la) demonstrates this:
+
+```text
+[FAIL] Execution
+examples/assertions.la: error: [exec] query 2: assertion failed: Intentional failure: every sale must be below 10
+```
 
 `compile` and successful binding validation in `run` also write
 `target/<source-stem>.params.tsv`, a value-free manifest with `query`,

@@ -10,6 +10,15 @@ shared with compiler constant evaluation. They neither generate SQL nor open a
 database. This is not a production runtime or a replacement database engine.
 Defining a query remains separate from executing tests or scanning data.
 
+| Construct | When it executes | Execution mechanism |
+| --- | --- | --- |
+| `test` blocks containing `expect` | `la test <file-or-directory>` | Bounded scalar La evaluator; no SQL or database |
+| `assert(predicate, "message")` in a query pipeline | `la run` or a consuming REPL query | SQL preflight and result query in the same database snapshot |
+| Schema/type declarations | Checked by the compiler; not data-validation execution | Static checks and catalog metadata checks where applicable, not automatic table scans |
+
+`parse` and `compile` check test bodies and assertion predicates without running
+their checks. Tests are concrete examples, not proofs for every possible input.
+
 ## Example tests
 
 An example test applies a function to supplied values and checks expectations.
@@ -19,8 +28,8 @@ conditionals, comparisons, and user-defined scalar functions. See
 [syntax reference](../reference/syntax.md#example-tests) for limits and semantics.
 
 Test bodies are statically checked without running them. `la test` then executes
-all tests in the requested file or directory. `parse`, `compile`, and `run` never execute test blocks. A
-passing test establishes behavior for its concrete examples, not all inputs,
+all tests in the requested file or directory. `parse`, `compile`, and `run` never
+execute test blocks. A passing test establishes behavior for its concrete examples, not all inputs,
 and does not establish that the SQL backend implements the same behavior.
 
 `la test .` discovers test-bearing `.la` files recursively. This is runner-side
@@ -29,14 +38,22 @@ remain independent scopes and their tests run through the same bounded evaluator
 as explicit file runs. See [test discovery](../reference/cli.md#example-tests)
 for directory exclusions and error handling.
 
+Discovery is a separate tooling layer, not a second language implementation.
+It uses the existing parser to identify test declarations, then sends test-bearing
+files through the shared name/type checker. Test execution uses the scalar
+evaluator rather than the SQL emitter. The evaluator is also used for compiler
+constant evaluation; the language does not gain general filesystem operations
+or a production query runtime from test discovery.
+
 Relational tests are a later increment. They would need typed in-memory relation
 fixtures and evaluation of relational operations, without introducing database
 access. Unordered result comparisons should preserve duplicates; ordered
 comparisons should be explicit. NULL and numeric semantics need to be specified
 and matched to La's documented query behavior before extending the evaluator.
 
-Separate compiler integration tests should compare evaluator and backend behavior
-where supported. User tests remain backend-independent.
+Compiler regression tests compare evaluator and SQL execution on supported
+scalar examples. This checks consistency for those cases, not full backend
+equivalence. User tests remain backend-independent.
 
 ## Data assertions
 
@@ -52,19 +69,22 @@ hiding failures. On success, assertions preserve rows, types, and ordering;
 they do not establish refinement types. See
 [Validate query data](../how-to/validate-query-data.md) for examples and SQL.
 
-Examples include finding duplicate customer IDs, orders without customers,
-negative balances, or discrepancies between independently computed totals.
+The basic operator checks row predicates, such as non-negative balances. To
+check group-level properties, such as duplicate customer IDs, aggregate first
+and assert on the resulting counts. It is not a separate database-test runner
+or a schema refinement system.
 
 These checks are explicitly requested through the assertion operator. They do not
-install database constraints, turn schema declarations into validation scans, or add hidden scans
-to ordinary queries. This is distinct from automatic input-data validation,
+install database constraints, turn schema declarations into validation scans,
+or add hidden scans to ordinary queries. This is distinct from automatic input-data validation,
 which remains deferred. Passing an assertion describes the data observed by that
 check, not all possible datasets or future database states.
 
 ## Property-based tests
 
 A property-based test would generate values and run reusable expectations through
-the La evaluator. It is deferred while example tests are implemented. Relational
+the La evaluator. Generation and shrinking are not implemented; no property syntax
+or command is currently supported. Relational
 properties would additionally need generated input tables and relational
 evaluation. Examples include filtering never increasing row count, applying
 `distinct` twice giving the same result as applying it once, or two query

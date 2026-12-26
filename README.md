@@ -6,6 +6,7 @@ and composable query operators while relying on DuckDB to execute and optimize
 the generated SQL. La does not currently provide a general-purpose runtime or
 generate table-creation/migration DDL.
 Native scalar example tests use a bounded test-time evaluator without a database.
+Explicit relation assertions validate query data through SQL before results are returned.
 
 > La is an early compiler prototype. The current implementation targets DuckDB;
 > consult the [feature overview](docs/explanation/overview.md) for limitations.
@@ -67,6 +68,20 @@ cargo build --no-default-features --features duckdb-bundled
 
 ## Use the CLI
 
+To install or update the `la` executable from this checkout:
+
+```sh
+cargo install --path . --locked --force
+la --help
+la test --help
+```
+
+Ensure `~/.cargo/bin` is on your `PATH`. Reinstall after updating the checkout;
+`cargo build` and `cargo run` do not update an already installed `la` executable.
+See [installation](docs/how-to/install-la.md) for details.
+
+From the checkout, the equivalent commands use `cargo run --`:
+
 ```sh
 # Parse and type-check without opening a database
 cargo run -- parse examples/v0.la
@@ -117,7 +132,7 @@ The [`examples/`](examples/) directory contains runnable La sources:
 | `function_values.la` | Function values specialized at call sites. |
 | `parameterized-query.la` | Typed external values supplied with `--param`, using database parameter binding. |
 | `example-tests.la` | Backend-independent scalar tests with local bindings and Boolean expectations. |
-| `assertions.la` | Validate sale amounts through SQL preflights before returning query results. |
+| `assertions.la` | Passing and intentionally failing SQL assertion queries. The second query exits 1 on the sample database. |
 
 ## Documentation
 
@@ -125,6 +140,8 @@ The [`examples/`](examples/) directory contains runnable La sources:
 - [Install La](docs/how-to/install-la.md) — install the command or use a checkout
 - [REPL guide](docs/how-to/use-the-repl.md) — interactive workflow and troubleshooting
 - [Reusable functions](docs/how-to/write-reusable-functions.md) — scalar and relational functions
+- [Example tests](docs/how-to/write-example-tests.md) — backend-independent scalar tests and directory discovery
+- [Data assertions](docs/how-to/validate-query-data.md) — explicit validation through SQL
 - [Syntax and expressions](docs/reference/syntax.md) — language rules and glossary
 - [CLI reference](docs/reference/cli.md) — arguments, commands, and outputs
 - [Feature overview and scope](docs/explanation/overview.md) — supported features and boundaries
@@ -138,7 +155,17 @@ For language-level example tests, see [Write example tests](docs/how-to/write-ex
 
 ```sh
 la test examples/example-tests.la
+la test .
 ```
+
+Directory discovery runs all tests in regular `.la` files recursively. It skips
+hidden entries, `target`, `node_modules`, and symlinks. Files are independent;
+there is no cross-file declaration sharing or test-name filtering.
+
+The initial test evaluator supports `Int`, `Bool`, and `String` scalar logic,
+not relational queries, Decimal/Float operations, division, NULLs, or property
+generation. Database checks instead use `|> assert(predicate, "message")` in
+ordinary query pipelines; they do not run through `la test`.
 
 To run the compiler's Rust regression suite:
 

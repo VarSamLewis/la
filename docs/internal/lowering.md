@@ -3,13 +3,14 @@
 This document defines how La constructs map to relational SQL. It is the
 contract between La's backend-independent typed IR and a database backend.
 
-The compiler currently implements the **v0** rows below for DuckDB. Rows marked
+The compiler currently implements the rows marked **Implemented** for DuckDB. Rows marked
 **proposed** describe the intended direction and are not language features yet.
 
 The IR now has backend-independent ADT definitions and physical-field mapping
 types. `src/physical.rs` implements portable recursive flattening. DuckDB's
 `--native-adts` option rewrites compatible flattened plan references to nested
-field paths under a native `STRUCT` column. The default remains flattened.
+field paths under a native `STRUCT` column. The portable form is flattened;
+ordinary execution may select a compatible native catalog layout automatically.
 
 ## Design rules
 
@@ -17,8 +18,8 @@ field paths under a native `STRUCT` column. The default remains flattened.
    backend; a backend chooses the best faithful representation.
 2. **Prefer portable relational SQL.** Backend-specific features are
    optimizations, not required language semantics.
-3. **Keep physical representation explicit.** A future catalog checker must
-   know how a declared La type maps to one or more database columns.
+3. **Keep physical representation explicit.** The catalog checker verifies how a
+   declared La type maps to one or more database columns.
 4. **Lower after type checking.** SQL generation consumes resolved typed IR,
    never source syntax directly.
 5. **Physical representation is explicit at the catalog boundary.** The
@@ -30,9 +31,11 @@ field paths under a native `STRUCT` column. The default remains flattened.
 | La type | Portable SQL representation | DuckDB representation | Status |
 | --- | --- | --- | --- |
 | `Int` | integer | `BIGINT`/integer family | Implemented |
-| `Decimal` | exact decimal | `DECIMAL` (compatible floating types accepted by catalog check) | Implemented |
+| `Decimal` | exact decimal | Exact `DECIMAL`/`NUMERIC` catalog columns only; floating-point storage is rejected | Implemented |
+| `Float` | binary64 | `FLOAT`/`REAL` widened to `DOUBLE`, or `DOUBLE` | Implemented |
 | `Bool` | boolean | `BOOLEAN` | Implemented |
 | `String` | variable-length text | `VARCHAR` | Implemented |
+| `T?` | nullable representation of `T` | nullable scalar or ADT representation | Implemented |
 | `Option<T>` | nullable representation of `T` | nullable `T` | Proposed |
 
 ## Relations and pipeline operations
@@ -41,6 +44,7 @@ field paths under a native `STRUCT` column. The default remains flattened.
 | --- | --- | --- |
 | `table<T>("NAME")` | `FROM NAME AS alias` | Implemented |
 | `filter(pred)` / `where(pred)` | `WHERE pred` | Implemented |
+| `assert(pred, "message")` | Separate EXISTS/CASE/error preflight before the result query, in one transaction | Implemented; false and NULL fail, no schema refinement |
 | `left_join(right, (l, r) -> pred)` | `LEFT JOIN right ON pred` | Implemented |
 | `inner_join(right, (l, r) -> pred)` | `INNER JOIN right ON pred` | Implemented |
 | `select { name = expression }` / `project { ... }` | `SELECT expression AS name` | Implemented; named outputs required |
@@ -59,12 +63,13 @@ would change query semantics.
 | --- | --- | --- |
 | `.COLUMN` | resolved `alias.COLUMN` | Implemented |
 | `alias.COLUMN` | `alias.COLUMN` | Implemented |
-| integer, string, boolean literals | SQL literal with backend escaping | Implemented |
+| integer, exact decimal, Float, string, boolean literals | Typed SQL literal/cast with backend escaping | Implemented |
+| `param name: Type` used in an expression | Typed driver-bound placeholder with a value-free manifest | Implemented for built-in scalars and nullable variants |
 | `==`, `!=`, `<`, `<=`, `>`, `>=` | comparison operator | Implemented |
 | `and`, `or`, `not` | `AND`, `OR`, `NOT` | Implemented |
 | `+`, `-`, `*`, `/` | arithmetic operator | Implemented |
 | `avg`, `count`, `sum`, `min`, `max` | corresponding SQL aggregate | Implemented |
-| `if condition { a } else { b }` | `CASE WHEN condition THEN a ELSE b END` | Proposed |
+| `if condition then a else b` | `CASE WHEN condition THEN a ELSE b END` | Implemented |
 
 ## Records, ADTs, and collections
 
@@ -77,7 +82,7 @@ constructs are supported. Flattened payload-ADT schemas are implemented.
 | Record value | flattened columns or a backend record value | `STRUCT` | Proposed |
 | `Option<T>` | nullable column/value | nullable `T` | Proposed |
 | Enum ADT: `type Status = Pending | Completed` | string/discriminator column | `VARCHAR` (current) or `ENUM` (future optimization) | Implemented |
-| Payload ADT | discriminator plus nullable payload columns | `STRUCT` payload or `UNION` where suitable | Flattened tables and scalar constructors implemented; native table optimization proposed |
+| Payload ADT | discriminator plus nullable payload columns | Compatible `STRUCT` table columns | Implemented: flattened layouts, scalar constructors, and native table optimization; no UNION mapping is implemented |
 | `match` over an enum | `CASE` on discriminator | same | Implemented for exhaustive and nested payload matches |
 | `List<T>` | child relation or encoded collection, depending on operation | `LIST<T>` | Proposed |
 
@@ -92,15 +97,16 @@ type Payment =
 The canonical portable flattened representation is:
 
 ```sql
-payment_tag       VARCHAR NOT NULL,
-card_last4        VARCHAR NULL,
-bank_reference    VARCHAR NULL
+PAYMENT_TAG                       VARCHAR NOT NULL,
+PAYMENT_CARD_LAST4                VARCHAR NULL,
+PAYMENT_BANK_TRANSFER_REFERENCE   VARCHAR NULL
 ```
 
-`Card { last4 = "1234" }` lowers to a `payment_tag` of `Card` and a
-`card_last4` value. Matching lowers to `CASE` expressions over `payment_tag`.
-The compiler must enforce that only the payload columns belonging to the chosen
-tag are populated.
+For a logical `PAYMENT` field, `Card { last4 = "1234" }` lowers to a `PAYMENT_TAG`
+of `Card` and a `PAYMENT_CARD_LAST4` value. Matching lowers to `CASE` expressions
+over the tag. Constructors populate only the selected variant's payload;
+match-time checks reject malformed stored values when evaluated. Schema
+declarations do not trigger whole-table validation scans.
 
 ### Nullability and value invariants
 
@@ -162,7 +168,7 @@ Name resolution and collision rules:
 Flattening is La's canonical portable physical schema and is the default for
 catalog validation and SQL backends.
 
-### Native backend representations: explicit opt-in
+### Native backend representations: catalog selection and strict opt-in
 
 DuckDB may optimize the same logical type without changing La semantics. In
 normal `run`/`compile` mode it selects a native representation only when the

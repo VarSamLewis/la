@@ -15,6 +15,39 @@ Ensure Cargo's binary directory is on your executable search path. For dependenc
 setup, Nix development shells, and bundled/shared-library build choices, see the
 [development guide](../internal/development.md).
 
+## Update an installed command
+
+After updating the source checkout, reinstall from the repository root:
+
+```sh
+cargo install --path . --locked --force
+la test --help
+```
+
+Cargo normally installs to `~/.cargo/bin`; ensure that directory is on `PATH`.
+Building with `cargo build` or running with `cargo run` updates the checkout's
+build artifacts, not an already installed `la`. Reinstall to use new commands
+and help text from your shell.
+
+## Run tests and queries
+
+From the repository root, native example tests need no database:
+
+```sh
+la test .
+```
+
+Database queries require an existing database, supplied by name or position:
+
+```sh
+la run --db data.duckdb query.la
+la run query.la data.duckdb
+```
+
+Use `la --help` for all commands, and `la <command> --help` or `-h` for that
+command's existing options. See [example tests](write-example-tests.md) and the
+[CLI reference](../reference/cli.md) for discovery and execution behavior.
+
 Tutorial commands use the installed `la` executable. If you are working from a
 checkout without installing it, `cargo run -- parse hello.la` is the equivalent
 of `la parse hello.la`: everything after `--` is passed to La. Do not paste

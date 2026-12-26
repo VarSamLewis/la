@@ -133,7 +133,7 @@ fn documented_native_example_tests_execute_without_a_backend() {
         for source in blocks(&document(path), "la") {
             check_format(&source).unwrap();
             assert!(
-                la::testing::run_source(&source, None).unwrap().is_success(),
+                la::testing::run_source(&source).unwrap().is_success(),
                 "{path}"
             );
         }

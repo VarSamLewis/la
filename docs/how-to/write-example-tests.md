@@ -23,20 +23,39 @@ Save this as `double.la`, then run:
 la test double.la
 ```
 
-To select tests by a case-sensitive substring of their names:
+Both tests run and the summary reports `2 passed; 0 failed; 0 errors`.
+No tests found is an error. Tests do not need a final query expression.
+
+## Discover tests in a directory
+
+To run all example tests below the current directory:
 
 ```sh
-la test --filter zero double.la
+la test .
 ```
 
-The selected test passes and the summary reports `1 passed; 0 failed; 0 errors`.
-No matching tests is an error. Tests do not need a final query expression.
+You can also run all tests in a subtree:
+
+```sh
+la test examples
+```
+
+The runner recursively discovers `.la` files in sorted path order and skips
+valid files without tests. Each file is checked and evaluated independently;
+functions in another file are not implicitly available. Test names in the output
+include their file paths, and one final summary covers the entire run. Failures
+and file errors do not stop the remaining files. No tests found overall exits 1.
+
+Hidden entries, `target`, `node_modules`, and symlinks are skipped during
+discovery; `.gitignore` rules are not interpreted. Malformed `.la` files and read
+errors are reported as errors rather than silently skipped. Test code itself
+still has no filesystem or database access.
 
 ## Diagnose a failure
 
 Change an expectation to `expect double(3) == 7`. The failure reports its source
 line/column, original expectation, and `actual: 6 == 7`. The command exits 1.
-The runner stops that test but continues with the next selected test.
+The runner stops that test but continues with the next test.
 
 An overflowing computation or exhausted evaluation limit is reported as ERROR,
 not an ordinary failed expectation. Correct the computation or use a smaller

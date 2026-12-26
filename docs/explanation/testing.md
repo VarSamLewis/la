@@ -19,9 +19,15 @@ conditionals, comparisons, and user-defined scalar functions. See
 [syntax reference](../reference/syntax.md#example-tests) for limits and semantics.
 
 Test bodies are statically checked without running them. `la test` then executes
-the selected tests. `parse`, `compile`, and `run` never execute test blocks. A
+all tests in the requested file or directory. `parse`, `compile`, and `run` never execute test blocks. A
 passing test establishes behavior for its concrete examples, not all inputs,
 and does not establish that the SQL backend implements the same behavior.
+
+`la test .` discovers test-bearing `.la` files recursively. This is runner-side
+filesystem traversal, not a new language effect or runtime capability. Files
+remain independent scopes and their tests run through the same bounded evaluator
+as explicit file runs. See [test discovery](../reference/cli.md#example-tests)
+for directory exclusions and error handling.
 
 Relational tests are a later increment. They would need typed in-memory relation
 fixtures and evaluation of relational operations, without introducing database

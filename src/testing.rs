@@ -1,6 +1,10 @@
 //! Backend-independent scalar example test checking, execution, and reporting.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     ast,
@@ -171,17 +175,117 @@ impl TestReport {
     }
 }
 
-/// Check the entire source, then run matching tests only. Top-level query plans
-/// are never emitted or executed. A filter is a case-sensitive name substring.
-pub fn run_source(source: &str, filter: Option<&str>) -> Result<TestReport, String> {
-    // Ordinary file checking requires a query or a test. Diagnose declaration-only
-    // files as empty test runs rather than reporting a missing query expression.
+/// Check the entire source, then run all tests. Top-level query plans are never
+/// emitted or executed.
+pub fn run_source(source: &str) -> Result<TestReport, String> {
+    let report = run_discovered_source(source)?;
+    if report.tests.is_empty() {
+        return Err("no tests found in source".into());
+    }
+    Ok(report)
+}
+
+/// Run an explicit source file or recursively discover .la files in a directory.
+/// Directory results qualify test names by source path; declarations never cross
+/// file boundaries. Files without tests are skipped, but discovery/read/parse/type
+/// errors are reported and do not prevent other files from running.
+pub fn run_path(path: &Path) -> Result<TestReport, String> {
+    let metadata =
+        fs::metadata(path).map_err(|error| format!("could not access test path: {error}"))?;
+    if metadata.is_file() {
+        let source =
+            fs::read_to_string(path).map_err(|error| format!("could not read source: {error}"))?;
+        return run_source(&source);
+    }
+    if !metadata.is_dir() {
+        return Err("test path must be a file or directory".into());
+    }
+    let mut sources = Vec::new();
+    let mut report = TestReport { tests: Vec::new() };
+    discover_sources(path, &mut sources, &mut report);
+    sources.sort();
+    for source_path in sources {
+        let result = fs::read_to_string(&source_path)
+            .map_err(|error| format!("could not read source: {error}"))
+            .and_then(|source| run_discovered_source(&source));
+        match result {
+            Ok(file_report) => {
+                report
+                    .tests
+                    .extend(file_report.tests.into_iter().map(|mut test| {
+                        test.name = format!("{}::{}", source_path.display(), test.name);
+                        test
+                    }));
+            }
+            Err(error) => record_file_error(&mut report, &source_path, error),
+        }
+    }
+    if report.tests.is_empty() {
+        return Err("no tests found in directory".into());
+    }
+    Ok(report)
+}
+
+fn discover_sources(directory: &Path, sources: &mut Vec<PathBuf>, report: &mut TestReport) {
+    let entries =
+        fs::read_dir(directory).and_then(|entries| entries.collect::<Result<Vec<_>, _>>());
+    let mut entries = match entries {
+        Ok(entries) => entries,
+        Err(error) => {
+            record_file_error(
+                report,
+                directory,
+                format!("could not discover sources: {error}"),
+            );
+            return;
+        }
+    };
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        if entry.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let path = entry.path();
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) => {
+                record_file_error(
+                    report,
+                    &path,
+                    format!("could not inspect source entry: {error}"),
+                );
+                continue;
+            }
+        };
+        if file_type.is_dir() {
+            if entry.file_name() != "target" && entry.file_name() != "node_modules" {
+                discover_sources(&path, sources, report);
+            }
+        } else if file_type.is_file() && path.extension().is_some_and(|extension| extension == "la")
+        {
+            // file_type does not follow symlinks, preventing cycles, duplicate
+            // execution, and traversal outside the requested directory tree.
+            sources.push(path);
+        }
+    }
+}
+
+fn record_file_error(report: &mut TestReport, path: &Path, error: String) {
+    report.tests.push(TestResult {
+        name: path.display().to_string(),
+        outcome: TestOutcome::Error(error),
+    });
+}
+
+fn run_discovered_source(source: &str) -> Result<TestReport, String> {
+    // Discovery parses source to find actual test declarations, not text that
+    // merely looks like a test inside a comment or string.
     if !crate::parse_file(source)?
         .items
         .iter()
         .any(|item| matches!(item, ast::Item::Test(_)))
     {
-        return Err("no tests matched (the source contains no tests)".into());
+        return Ok(TestReport { tests: Vec::new() });
     }
     let checked = crate::check::check_source_quiet(source)?;
     let functions = checked
@@ -198,18 +302,10 @@ pub fn run_source(source: &str, filter: Option<&str>) -> Result<TestReport, Stri
         let ast::Item::Test(test) = item else {
             continue;
         };
-        if filter.is_some_and(|filter| !test.name.contains(filter)) {
-            continue;
-        }
         tests.push(TestResult {
             name: test.name.clone(),
             outcome: run_test(source, test, &functions),
         });
-    }
-    if tests.is_empty() {
-        return Err(
-            "no tests matched (the source contains no tests, or the filter matched none)".into(),
-        );
     }
     Ok(TestReport { tests })
 }

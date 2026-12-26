@@ -74,6 +74,9 @@ cargo run -- parse examples/v0.la
 # Run scalar example tests without a database
 cargo run -- test examples/example-tests.la
 
+# Discover and run example tests recursively
+cargo run -- test .
+
 # Compile against a DuckDB catalog and emit SQL
 cargo run -- compile --db examples/v0.duckdb examples/v0.la
 

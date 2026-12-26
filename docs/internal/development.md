@@ -89,6 +89,10 @@ cargo fmt --check
 
 ## Repository layout
 
+CLI arguments and help are implemented directly in `src/main.rs` using
+`std::env::args`; there is no CLI argument-parsing dependency. `rustyline` provides
+the REPL editor, while `winnow` parses La source, not command-line arguments.
+
 - `src/` — compiler: parser, AST, checking, validation, IR, lowering, SQL
   emission, DuckDB backend, shared scalar evaluator, example-test runner, CLI.
 - `examples/` — runnable La sources used by docs and tests.

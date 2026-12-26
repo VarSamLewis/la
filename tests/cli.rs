@@ -32,6 +32,40 @@ fn help_is_available_without_a_source_file() {
 }
 
 #[test]
+fn command_help_lists_only_applicable_options_and_both_help_spellings_work() {
+    for command in ["parse", "fmt", "test", "compile", "run", "repl"] {
+        let invoke = |flag| la().args([command, flag]).output().unwrap();
+        let long = invoke("--help");
+        let short = invoke("-h");
+        assert!(long.status.success() && short.status.success(), "{command}");
+        assert_eq!(long.stdout, short.stdout, "{command}");
+        assert!(long.stderr.is_empty());
+        let help = String::from_utf8_lossy(&long.stdout);
+        assert!(help.contains("-h, --help"), "{help}");
+        assert!(help.contains("--verbose"));
+        assert_eq!(help.contains("--show"), command == "parse", "{help}");
+        assert_eq!(help.contains("--check"), command == "fmt", "{help}");
+        assert_eq!(help.contains("--param"), command == "run", "{help}");
+        assert_eq!(
+            help.contains("--db"),
+            matches!(command, "compile" | "run" | "repl"),
+            "{help}"
+        );
+        assert!(!help.contains("--filter"));
+        if command == "test" {
+            assert!(
+                help.contains("la test .") && help.contains("directory"),
+                "{help}"
+            );
+        }
+    }
+    let long = la().arg("--help").output().unwrap();
+    let short = la().arg("-h").output().unwrap();
+    assert!(long.status.success() && short.status.success());
+    assert_eq!(long.stdout, short.stdout);
+}
+
+#[test]
 fn verbose_flag_emits_debug_logs_to_stderr() {
     let quiet = la()
         .args(["parse", "examples/v0.la"])

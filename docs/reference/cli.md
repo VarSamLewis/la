@@ -8,12 +8,16 @@ usage and troubleshooting, see [Use the REPL](../how-to/use-the-repl.md).
 `--verbose` enables diagnostic logs on stderr and can appear before or after the
 command. `la --help`, `la <command> --help`, and `la --version` need no source file
 or database. A bare `la file.la` is shorthand for `la parse file.la`.
+Use `la --help` for the command list and `la <command> --help` (or `-h`) for
+that command's purpose, arguments, and applicable options. For example,
+`la test --help` explains recursive discovery and `la run --help` lists database
+and parameter options. Help does not read source files or open a database.
 
 | Command | Purpose | Database |
 | --- | --- | --- |
 | `la parse [--show] <file.la>` | Parse, resolve names, and check types/shapes; `--show` prints the AST | Not used |
 | `la fmt [--check] <file.la>` | Format in place; `--check` checks without writing | Not used |
-| `la test [--filter <name>] <file.la>` | Check source and evaluate scalar example tests | Not used |
+| `la test <path>` | Evaluate scalar example tests in a file or recursively discovered directory | Not used |
 | `la compile [--native-adts] --db <db> <file.la>` | Check the catalog/contracts and emit SQL | Required |
 | `la run [--native-adts] [--db <db>] [--param name=value] <file.la>` | Compile and execute | Defaults to `:memory:` |
 | `la repl [--native-adts] [--db <db>]` | Start a stateful interactive session | Defaults to `:memory:` |
@@ -100,24 +104,39 @@ do not treat `--param` as a secret-storage mechanism.
 
 ```sh
 la test examples/example-tests.la
-la test --filter double examples/example-tests.la
+la test .
 ```
 
-`test` accepts one explicit source file. `--filter` is an optional case-sensitive
-substring of test names and may appear only once. All test bodies are checked
-before any selected test runs, including tests excluded by the filter. A source
-with tests does not require a query expression. See the
+`test` accepts one explicit source file or directory. For a directory, it
+recursively discovers regular `.la` files in sorted path order. Hidden entries,
+`target` and `node_modules` directory entries, and symlink entries are ignored;
+symlinks are not followed during discovery. Other ignore rules, including
+`.gitignore`, are not interpreted. Explicit file paths retain the existing behavior.
+
+Files are parsed to discover real test declarations, not matching text in
+comments or strings. Valid files without tests are skipped without semantic
+checking or execution. Unreadable or malformed discovered source files report
+errors, not silent skips. Each file is an independent scope; declarations are
+not imported from neighboring files. Discovery adds no filesystem access to La
+test expressions.
+
+All tests in the requested file or directory run. Test bodies in each test-bearing
+file are checked before that file's tests execute. A source with tests does not
+require a query expression. See the
 [test syntax and supported subset](syntax.md#example-tests).
 
 Tests run in source order using the La evaluator, without SQL generation, SQL
 artifacts, or a database connection. Top-level queries in the same source are
 checked but not executed. Failed expectations and evaluation errors stop that
 test, not subsequent tests. Output distinguishes PASS, FAIL, and ERROR and
-includes a summary; failures include the statement location and observed values.
+includes one combined summary; failures include the statement location and observed values.
+Directory discovery qualifies test names with their source paths and preserves
+source order within each file. A failing or invalid file does not prevent later
+files from running. File/discovery errors contribute to the error count.
 
-No tests or no filter matches is an error, not a successful empty run. Exit 0
-means every selected test passed; exit 1 covers failed expectations, evaluation
-errors, no matches, and invalid source. Invalid CLI arguments exit 2. `--db`,
+No tests found is an error, not a successful empty run. Exit 0 means every test
+passed; exit 1 covers failed expectations, evaluation errors, no tests, and invalid
+source. Invalid CLI arguments exit 2. `--db`,
 `--param`, `--native-adts`, `--show`, and `--check` are not supported by `test`.
 Property generation and relation fixtures are not implemented.
 

@@ -10,7 +10,7 @@ fn example_file_runs_without_query_plans_or_a_backend() {
     let source = include_str!("../examples/example-tests.la");
     let checked = check_source_quiet(source).unwrap();
     assert!(checked.plans.is_empty());
-    let report = run_source(source, None).unwrap();
+    let report = run_source(source).unwrap();
     assert!(report.is_success());
     assert_eq!(report.passed(), 2);
     assert!(report.render().contains("2 passed; 0 failed; 0 errors"));
@@ -37,7 +37,7 @@ test "scalar operations" {
     expect if true then true else false
 }
 "#;
-    assert!(run_source(source, None).unwrap().is_success());
+    assert!(run_source(source).unwrap().is_success());
 }
 
 #[test]
@@ -52,7 +52,7 @@ table<Row>("missing_table") |> select { n = .n }
     assert_eq!(checked.plans.len(), 1);
     let sql = la::sql::emit_sql(&checked.plans[0]).unwrap();
     assert!(!sql.contains("bad"));
-    let report = run_source(source, None).unwrap();
+    let report = run_source(source).unwrap();
     assert!(matches!(report.tests[0].outcome, TestOutcome::Failed(_)));
     assert!(report.render().contains("actual: 6 == 7"));
 
@@ -63,7 +63,7 @@ table<Row>("missing_table") |> select { n = .n }
 #[test]
 fn failures_have_exact_statement_locations_and_continue_with_other_tests() {
     let source = "// header\n\ntest \"failure\" {\n    let n = 3\n    expect n * 2 == 7\n    expect 9223372036854775807 + 1 == 0\n}\ntest \"after\" { expect true }\n";
-    let report = run_source(source, None).unwrap();
+    let report = run_source(source).unwrap();
     assert_eq!(report.tests.len(), 2);
     assert_eq!(report.tests[1].outcome, TestOutcome::Passed);
     let text = report.render();
@@ -81,7 +81,7 @@ test "overflow" { expect 9223372036854775807 + 1 == 0 }
 test "recursive limit" { expect forever(0) == 0 }
 test "still runs" { expect true }
 "#;
-    let report = run_source(source, None).unwrap();
+    let report = run_source(source).unwrap();
     assert!(
         matches!(&report.tests[0].outcome, TestOutcome::Error(message) if message.contains("integer overflow"))
     );
@@ -98,14 +98,14 @@ fn evaluation_budget_is_shared_across_statements_and_finite_recursion_is_bounded
         source.push_str(&format!("let n{n} = {n}\n"));
     }
     source.push_str("expect true\n}\n");
-    let report = run_source(&source, None).unwrap();
+    let report = run_source(&source).unwrap();
     assert!(
         matches!(&report.tests[0].outcome, TestOutcome::Error(message) if message.contains("evaluation limit exceeded"))
     );
 }
 
 #[test]
-fn static_errors_are_rejected_even_in_filtered_tests_or_untaken_branches() {
+fn static_errors_are_rejected_even_in_untaken_branches() {
     for source in [
         "test \"wrong type\" { expect 3 }",
         "test \"unknown\" { expect missing == 1 }",
@@ -120,10 +120,7 @@ fn static_errors_are_rejected_even_in_filtered_tests_or_untaken_branches() {
         "fn f(n: Int) -> Int = n\ntest \"shadow\" { let f = 1 expect true }",
     ] {
         assert!(check_source_quiet(source).is_err(), "{source}");
-        assert!(
-            run_source(source, Some("does not match")).is_err(),
-            "{source}"
-        );
+        assert!(run_source(source).is_err(), "{source}");
     }
 }
 
@@ -147,28 +144,20 @@ fn unsupported_features_are_rejected_transitively_before_execution() {
 }
 
 #[test]
-fn filters_are_case_sensitive_and_no_matches_are_an_error() {
+fn all_tests_run_in_source_order_and_empty_sources_are_an_error() {
     let source = "test \"First\" { expect true }\ntest \"second\" { expect false }";
-    let report = run_source(source, Some("irs")).unwrap();
-    assert_eq!(report.tests.len(), 1);
+    let report = run_source(source).unwrap();
+    assert_eq!(report.tests.len(), 2);
     assert_eq!(report.tests[0].name, "First");
-    assert!(report.is_success());
+    assert_eq!(report.tests[1].name, "second");
+    assert!(!report.is_success());
     assert!(
-        run_source(source, Some("first"))
+        run_source("type Row = { n: Int }\ntable<Row>(\"rows\")")
             .unwrap_err()
-            .contains("no tests matched")
-    );
-    assert!(
-        run_source("type Row = { n: Int }\ntable<Row>(\"rows\")", None)
-            .unwrap_err()
-            .contains("no tests matched")
+            .contains("no tests found")
     );
     for source in ["", "fn identity(n: Int) -> Int = n"] {
-        assert!(
-            run_source(source, None)
-                .unwrap_err()
-                .contains("no tests matched")
-        );
+        assert!(run_source(source).unwrap_err().contains("no tests found"));
     }
 }
 
@@ -179,7 +168,7 @@ fn formatter_preserves_tests_comments_and_string_values() {
     assert!(formatted.contains("    let x ="));
     assert!(formatted.contains("// keep"));
     assert_eq!(la::fmt::format_source(&formatted).unwrap(), formatted);
-    assert!(run_source(&formatted, None).unwrap().is_success());
+    assert!(run_source(&formatted).unwrap().is_success());
     for invalid in [
         "test \"nested\" { test \"inner\" { expect true } }",
         "test \"bare\" { true }",
@@ -191,7 +180,7 @@ fn formatter_preserves_tests_comments_and_string_values() {
 }
 
 #[test]
-fn cli_runs_filters_and_rejects_backend_options() {
+fn cli_runs_all_tests_and_rejects_backend_options_and_filter_flags() {
     let invoke = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_la"))
             .args(args)
@@ -205,28 +194,16 @@ fn cli_runs_filters_and_rejects_backend_options() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("2 passed; 0 failed; 0 errors"));
+    let help = invoke(&["test", "--help"]);
+    assert!(help.status.success());
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("--filter"));
     let output = invoke(&["test", "--filter", "double", "examples/example-tests.la"]);
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-    let output = invoke(&["test", "--filter", "absent", "examples/example-tests.la"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("no tests matched"));
-    assert!(invoke(&["test", "--help"]).status.success());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown flag: --filter"));
     for args in [
         vec!["test", "examples/example-tests.la", "--db", ":memory:"],
         vec!["test", "examples/example-tests.la", "--param", "x=1"],
         vec!["test", "examples/example-tests.la", "--native-adts"],
-        vec!["test", "examples/example-tests.la", "--filter"],
-        vec!["test", "examples/example-tests.la", "--filter", "--db"],
-        vec![
-            "test",
-            "examples/example-tests.la",
-            "--filter",
-            "a",
-            "--filter",
-            "b",
-        ],
-        vec!["parse", "examples/example-tests.la", "--filter", "a"],
     ] {
         assert_eq!(invoke(&args).status.code(), Some(2), "{args:?}");
     }

@@ -32,4 +32,4 @@ The test fails, identifies the expectation's source location, and reports
 
 La evaluated the function directly on those concrete inputs; it did not generate
 SQL or connect to DuckDB. Continue with [Write example tests](../how-to/write-example-tests.md)
-for local bindings, name filtering, and the initial supported subset.
+for local bindings, directory discovery, and the initial supported subset.

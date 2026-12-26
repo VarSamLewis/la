@@ -6,7 +6,7 @@
 //   la compile [--db <db>] <file.la>         Check, catalog-check, and emit SQL
 //   la run <file.la> [db.duckdb]             Compile and execute against DuckDB (default: :memory:)
 //   la repl [--db <db>]                     Start an interactive query session
-//   la test [--filter <name>] <file.la>      Run scalar examples without a database
+//   la test <path>                          Run scalar examples in a file or directory
 
 use std::env;
 use std::fs;
@@ -67,10 +67,7 @@ fn main() {
         .skip(1)
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
     {
-        println!("usage: {usage}");
-        if informational_args[0].as_str() == "fmt" {
-            println!("\nFormat source in place; --check checks without writing.");
-        }
+        print_command_help(informational_args[0], usage);
         return;
     }
 
@@ -104,6 +101,23 @@ fn main() {
         return;
     }
 
+    if parsed.command == "test" {
+        println!("Testing {}", parsed.path);
+        match la::testing::run_path(Path::new(&parsed.path)) {
+            Ok(report) => {
+                print!("{}", report.render());
+                if !report.is_success() {
+                    process::exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("{}: {error}", parsed.path);
+                process::exit(1);
+            }
+        }
+        return;
+    }
+
     // Read the full source file into a UTF-8 string.
     let source = match fs::read_to_string(&parsed.path) {
         Ok(source) => source,
@@ -131,21 +145,6 @@ fn main() {
             }
         }
         "parse" => cmd_parse(&parsed.path, &source, parsed.show_ast),
-        "test" => {
-            println!("Testing {}", parsed.path);
-            match la::testing::run_source(&source, parsed.test_filter.as_deref()) {
-                Ok(report) => {
-                    print!("{}", report.render());
-                    if !report.is_success() {
-                        process::exit(1);
-                    }
-                }
-                Err(error) => {
-                    eprintln!("{}: {error}", parsed.path);
-                    process::exit(1);
-                }
-            }
-        }
         "compile" => cmd_compile(
             &parsed.path,
             &source,
@@ -179,7 +178,7 @@ fn init_logging(verbose: bool) {
 const COMMAND_USAGE: &[(&str, &str)] = &[
     ("parse", "la [--verbose] parse [--show] <file.la>"),
     ("fmt", "la [--verbose] fmt [--check] <file.la>"),
-    ("test", "la [--verbose] test [--filter <name>] <file.la>"),
+    ("test", "la [--verbose] test <path>"),
     (
         "compile",
         "la [--verbose] compile [--native-adts] <file.la> (--db <db.duckdb> | <db.duckdb>)",
@@ -210,11 +209,72 @@ fn print_usage() {
     println!("  -V, --version    Print the La version");
     println!("      --native-adts Use native DuckDB STRUCT columns (requires matching catalog)");
     println!("      --verbose    Enable debug-level diagnostic logs");
+    println!("      --show       Print the AST (parse only)");
     println!("      --check      Check formatting without writing (fmt only)");
-    println!("      --filter <name>  Run tests whose names contain this text (test only)");
     println!("      --param name=value  Bind a declared parameter (run only; repeatable)");
     println!("      --db <path>  DuckDB database; positional paths are also accepted");
     println!("                  Required by compile; run/repl default to empty :memory:");
+    println!("\nUse `la <command> --help` for command-specific options and arguments.");
+}
+
+fn print_command_help(command: &str, usage: &str) {
+    let description = match command {
+        "parse" => {
+            "Parse source, resolve names, and check types without a database. Tests are checked but not executed."
+        }
+        "fmt" => "Format source in place. No database or successful semantic checking is required.",
+        "test" => {
+            "Run all scalar example tests in a file or recursively discover .la files in a directory. No database is used."
+        }
+        "compile" => {
+            "Check source, database catalog, and backend contracts, then emit SQL without executing queries or assertions."
+        }
+        "run" => {
+            "Compile and execute queries and their assertions against DuckDB. Test blocks are not executed."
+        }
+        "repl" => {
+            "Start an interactive query session with persistent declarations and a shared DuckDB connection."
+        }
+        _ => unreachable!("help is only requested for known commands"),
+    };
+    println!("usage: {usage}\n\n{description}\n\noptions:");
+    println!("  -h, --help        Print this help message");
+    println!("      --verbose     Enable debug-level diagnostic logs");
+    match command {
+        "parse" => println!("      --show        Print the parsed AST"),
+        "fmt" => println!(
+            "      --check       Check formatting without writing; exit 1 if changes are needed"
+        ),
+        "compile" | "run" | "repl" => {
+            println!(
+                "      --native-adts Use native DuckDB STRUCT storage (requires a matching catalog)"
+            );
+            if command == "compile" {
+                println!(
+                    "      --db <path>   DuckDB database (required; a positional database path is also accepted)"
+                );
+            } else {
+                println!(
+                    "      --db <path>   DuckDB database (default: :memory:; a positional path is also accepted)"
+                );
+            }
+            if command == "run" {
+                println!("      --param name=value  Bind a declared parameter (repeatable)");
+            }
+        }
+        "test" => {}
+        _ => unreachable!("known command"),
+    }
+    if command != "repl" {
+        println!("\narguments:");
+        if command == "test" {
+            println!("  <path>           Source file or directory, e.g. `la test .`");
+            println!("\nDiscovery skips hidden entries, target, node_modules, and symlinks.");
+            println!("No tests found or any failed test or file error exits 1.");
+        } else {
+            println!("  <file.la>        La source file");
+        }
+    }
 }
 
 /// Print command usage to stderr for argument errors.
@@ -227,7 +287,6 @@ fn print_usage_to_stderr() {
 
 /// Parsed CLI arguments.
 struct Args {
-    test_filter: Option<String>,
     parameters: Vec<(String, String)>,
     command: String,
     path: String,
@@ -253,7 +312,6 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     // Shorthand: `la file.la` behaves like `la parse file.la`.
     if args.len() == 1 && args[0].ends_with(".la") {
         return Ok(Args {
-            test_filter: None,
             parameters: Vec::new(),
             command: "parse".to_string(),
             path: args[0].clone(),
@@ -278,23 +336,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut native_adts = false;
     let mut path: Option<String> = None;
     let mut parameters = Vec::new();
-    let mut test_filter = None;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--filter" => {
-                if test_filter.is_some() {
-                    return Err("--filter may only be specified once".into());
-                }
-                i += 1;
-                let value = args
-                    .get(i)
-                    .filter(|value| !value.starts_with('-'))
-                    .ok_or("--filter requires a name substring")?;
-                test_filter = Some(value.clone());
-                i += 1;
-            }
             "--param" => {
                 i += 1;
                 let value = args.get(i).ok_or("--param requires name=value")?;
@@ -359,13 +404,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let path = match path {
         Some(path) => path,
         None if command == "repl" => String::new(),
+        None if command == "test" => {
+            return Err("missing <path> argument (file or directory)".into());
+        }
         None => return Err("missing <file.la> argument".to_string()),
     };
 
     // Validate flag/command combinations.
-    if test_filter.is_some() && command != "test" {
-        return Err("--filter is only supported by `la test`".into());
-    }
     if !parameters.is_empty() && command != "run" {
         return Err("--param is only supported by `la run`".into());
     }
@@ -393,7 +438,6 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
 
     Ok(Args {
-        test_filter,
         parameters,
         command,
         path,

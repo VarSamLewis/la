@@ -38,7 +38,7 @@ exact accepted forms. Future work is listed separately in the [roadmap](roadmap.
 | Physical ADT storage | Portable flattened columns and compatible DuckDB STRUCT layouts | Native storage is a backend optimization, not a different logical type system. |
 | Backend checks | Catalog compatibility and semantic capability checks with descriptive errors | Reference profiles for other databases are not connectors or claims of full support. |
 | Tooling | Backend-independent parse/check, explicit formatting/check mode, SQL compilation, execution, and a stateful REPL | REPL declaration rollback is not a database transaction. |
-| Example tests | Named `test` blocks, local bindings, Boolean `expect` checks, and `la test` with name filtering | Backend-independent evaluator for Int, Bool, and String scalar functions; no database access, division, relation fixtures, or property generation. |
+| Example tests | Named `test` blocks, local bindings, Boolean `expect` checks, and `la test` for files or directories | Backend-independent evaluator for Int, Bool, and String scalar functions; no database access, division, relation fixtures, or property generation. |
 | Names and aliases | Case-sensitive La names; canonical operator spellings with accepted aliases | SQL-visible output names and join aliases must not collide ignoring SQL identifier case. |
 
 For details, see [syntax](../reference/syntax.md), [types](../reference/types.md),

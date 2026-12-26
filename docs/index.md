@@ -27,7 +27,7 @@ DuckDB SQL. Start with the overview or follow the tutorials to run a query.
 - [Install La](how-to/install-la.md) — install the command or use a checkout.
 - [Write reusable functions](how-to/write-reusable-functions.md) — scalar
   calculations and relational transformations.
-- [Write example tests](how-to/write-example-tests.md) — expectations, filtering,
+- [Write example tests](how-to/write-example-tests.md) — expectations, discovery,
   failures, and supported evaluation.
 - [Validate query data](how-to/validate-query-data.md) — relation assertions and
   their SQL execution boundary.

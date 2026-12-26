@@ -1,5 +1,7 @@
 # La documentation
 
+This documentation follows the [Diátaxis](https://diataxis.fr/) approach.
+
 La is a typed, functional query language that compiles relational pipelines to
 SQL for DuckDB and a conservative SQLite subset. Start with the overview or
 follow the tutorials to run a query.

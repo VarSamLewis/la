@@ -1,7 +1,8 @@
 # La documentation
 
 La is a typed, functional query language that compiles relational pipelines to
-DuckDB SQL. Start with the overview or follow the tutorials to run a query.
+SQL for DuckDB and a conservative SQLite subset. Start with the overview or
+follow the tutorials to run a query.
 
 ## Overview and design
 
@@ -45,7 +46,11 @@ DuckDB SQL. Start with the overview or follow the tutorials to run a query.
 ## Contributor documentation
 
 - [Development](internal/development.md) — build, test, and repository setup.
+- [Example databases](internal/example-databases.md) — prepare both sample files
+  and run the SQLite/DuckDB smoke tests.
 - [Typed IR](internal/ir.md) — planning representation.
 - [Physical lowering](internal/lowering.md) — logical-to-storage mapping.
 - [Backend contracts](internal/backend-contracts.md) — capability and numeric checks.
+- [SQLite backend development](internal/sqlite-backend.md) — CLI and library adapter,
+  supported subset, and remaining integration work.
 - [Documentation requirements](internal/documentation-requirements.md) — writing guidelines.

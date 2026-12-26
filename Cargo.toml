@@ -6,15 +6,23 @@ edition = "2024"
 [features]
 # Normal development uses duckdb-rs's linked/downloaded library mode, avoiding
 # a compile of the DuckDB C++ source tree.
-default = ["duckdb-system"]
+default = ["duckdb-system", "sqlite-backend"]
 duckdb-backend = ["dep:duckdb"]
 # Compiles DuckDB's C++ source tree for a self-contained build.
 duckdb-bundled = ["duckdb-backend", "duckdb/bundled"]
 # Links/downloads DuckDB's shared library. This is the default backend.
 duckdb-system = ["duckdb-backend"]
+# Optional SQLite adapter; bundles SQLite without requiring a system install.
+sqlite-backend = ["dep:rusqlite"]
 
 [dependencies]
 duckdb = { version = "1.20001.0", optional = true }
+rusqlite = { version = "0.44", optional = true, features = ["bundled", "functions"] }
 log = "0.4"
 rustyline = "19"
 winnow = "1.0.5"
+
+[[example]]
+name = "sqlite-backend"
+path = "examples/sqlite_backend.rs"
+required-features = ["sqlite-backend"]

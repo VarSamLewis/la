@@ -9,6 +9,78 @@ use crate::ir;
 pub mod capabilities;
 pub mod contracts;
 
+/// Explicit engine selection. Database filenames never determine the backend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BackendKind {
+    #[default]
+    DuckDb,
+    Sqlite,
+}
+
+impl BackendKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DuckDb => "duckdb",
+            Self::Sqlite => "sqlite",
+        }
+    }
+
+    pub fn open(self, path: &str, native_adts: bool) -> Result<Box<dyn Backend>, String> {
+        if native_adts && self != Self::DuckDb {
+            return Err("--native-adts is only supported by DuckDB".into());
+        }
+        match self {
+            Self::DuckDb => {
+                #[cfg(feature = "duckdb-backend")]
+                {
+                    let backend = if native_adts {
+                        duckdb::DuckDbBackend::open_with_native_adts(path)?
+                    } else {
+                        duckdb::DuckDbBackend::open(path)?
+                    };
+                    Ok(Box::new(backend))
+                }
+                #[cfg(not(feature = "duckdb-backend"))]
+                {
+                    let _ = path;
+                    Err("DuckDB support is not enabled in this build; install the default build or rebuild with `--features duckdb-system` or `--features duckdb-bundled`".into())
+                }
+            }
+            Self::Sqlite => {
+                #[cfg(feature = "sqlite-backend")]
+                {
+                    Ok(Box::new(sqlite::SqliteBackend::open(path)?))
+                }
+                #[cfg(not(feature = "sqlite-backend"))]
+                {
+                    let _ = path;
+                    Err("SQLite support is not enabled in this build; install the default build or rebuild with `--features sqlite-backend`".into())
+                }
+            }
+        }
+    }
+}
+
+impl std::str::FromStr for BackendKind {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "duckdb" => Ok(Self::DuckDb),
+            "sqlite" => Ok(Self::Sqlite),
+            _ => Err(format!(
+                "unsupported backend `{name}`; supported backends: duckdb, sqlite"
+            )),
+        }
+    }
+}
+
+#[cfg(any(feature = "duckdb-backend", feature = "sqlite-backend"))]
+mod table;
+
+#[cfg(feature = "sqlite-backend")]
+pub mod sqlite;
+
 pub trait Backend {
     /// Capabilities of this adapter's emitted operations, not just its engine.
     fn capabilities(&self) -> capabilities::BackendCapabilities;
@@ -57,6 +129,45 @@ pub trait Backend {
     /// portable plan unchanged; implementations must preserve its semantics.
     fn optimize_plan(&self, portable: &ir::Relation) -> Result<ir::Relation, String> {
         Ok(portable.clone())
+    }
+}
+
+// Dynamic backend selection without losing optimized compilation, metadata,
+// parameter binding, or assertion handling to the trait's default methods.
+impl<B: Backend + ?Sized> Backend for Box<B> {
+    fn capabilities(&self) -> capabilities::BackendCapabilities {
+        (**self).capabilities()
+    }
+    fn check_catalog(&self, plans: &[ir::Relation]) -> Result<(), String> {
+        (**self).check_catalog(plans)
+    }
+    fn run(&self, sql: &str) -> Result<String, String> {
+        (**self).run(sql)
+    }
+    fn emit_sql(&self, plan: &ir::Relation) -> Result<String, String> {
+        (**self).emit_sql(plan)
+    }
+    fn compile_query(
+        &self,
+        plan: &ir::Relation,
+    ) -> Result<crate::parameters::CompiledQuery, String> {
+        (**self).compile_query(plan)
+    }
+    fn run_query(
+        &self,
+        query: &crate::parameters::CompiledQuery,
+        bindings: &crate::parameters::Bindings,
+    ) -> Result<String, String> {
+        (**self).run_query(query, bindings)
+    }
+    fn numeric_catalog(&self, plans: &[ir::Relation]) -> Result<contracts::NumericCatalog, String> {
+        (**self).numeric_catalog(plans)
+    }
+    fn check_contracts(&self, plans: &[ir::Relation]) -> Result<(), String> {
+        (**self).check_contracts(plans)
+    }
+    fn optimize_plan(&self, portable: &ir::Relation) -> Result<ir::Relation, String> {
+        (**self).optimize_plan(portable)
     }
 }
 

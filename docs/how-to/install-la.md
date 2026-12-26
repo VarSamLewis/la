@@ -2,7 +2,7 @@
 
 La is an early Rust compiler prototype. There is no packaged release or
 prebuilt-download workflow specified here. To install a command from a source
-checkout, with Rust/Cargo and the required DuckDB library available, run from
+checkout, with Rust/Cargo, a C toolchain, and the required DuckDB library available, run from
 the repository root:
 
 ```sh
@@ -14,6 +14,8 @@ la --help
 Ensure Cargo's binary directory is on your executable search path. For dependency
 setup, Nix development shells, and bundled/shared-library build choices, see the
 [development guide](../internal/development.md).
+The normal build includes DuckDB and SQLite; no extra build options are needed
+to select either at runtime.
 
 ## Update an installed command
 
@@ -42,6 +44,8 @@ Database queries require an existing database, supplied by name or position:
 ```sh
 la run --db data.duckdb query.la
 la run query.la data.duckdb
+la run sqlite query.la data.db
+la repl sqlite data.db
 ```
 
 Use `la --help` for all commands, and `la <command> --help` or `-h` for that

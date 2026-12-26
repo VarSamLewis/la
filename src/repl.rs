@@ -216,16 +216,19 @@ fn reject_duplicates(file: &ast::File) -> Result<(), String> {
 }
 
 /// Run the terminal editor. History is in memory for this session only.
-#[cfg(feature = "duckdb-backend")]
 pub fn run(database: &str, native_adts: bool) -> Result<(), String> {
-    use crate::backend::duckdb::DuckDbBackend;
+    run_backend(crate::backend::BackendKind::DuckDb, database, native_adts)
+}
+
+/// Run a terminal session with an explicitly selected engine.
+pub fn run_backend(
+    kind: crate::backend::BackendKind,
+    database: &str,
+    native_adts: bool,
+) -> Result<(), String> {
     use rustyline::{DefaultEditor, error::ReadlineError};
 
-    let backend = if native_adts {
-        DuckDbBackend::open_with_native_adts(database)?
-    } else {
-        DuckDbBackend::open(database)?
-    };
+    let backend = kind.open(database, native_adts)?;
     let mut session = Session::new(backend);
     let mut editor = DefaultEditor::new().map_err(|err| err.to_string())?;
     let mut buffer = InputBuffer::default();
@@ -265,11 +268,6 @@ pub fn run(database: &str, native_adts: bool) -> Result<(), String> {
             Err(err) => return Err(err.to_string()),
         }
     }
-}
-
-#[cfg(not(feature = "duckdb-backend"))]
-pub fn run(_database: &str, _native_adts: bool) -> Result<(), String> {
-    Err("DuckDB support is not enabled in this build; rebuild with `--features duckdb-system` or `--features duckdb-bundled`".to_string())
 }
 
 #[cfg(test)]

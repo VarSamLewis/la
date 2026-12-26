@@ -1,14 +1,19 @@
 # Use the REPL
 
-The REPL keeps a DuckDB connection and successful declarations while you explore
+The REPL keeps a backend connection and successful declarations while you explore
 queries. First [prepare a database](../tutorial/prepare-sample-database.md), then:
 
 ```sh
 la repl --db tutorial.duckdb
 ```
 
-The positional form `la repl tutorial.duckdb` also works. `--native-adts` requires
-native ADT storage; `--verbose` enables diagnostic logs. Without a database path,
+The positional form `la repl tutorial.duckdb` also works and defaults to DuckDB.
+For an existing SQLite database, use `la repl sqlite data.db`; explicit DuckDB
+selection is `la repl duckdb tutorial.duckdb`. File names and extensions do not
+select an engine. Both drivers are included in normal builds; SQLite has a
+[conservative supported subset](../internal/sqlite-backend.md).
+`--native-adts` requires native DuckDB ADT storage and is rejected with SQLite;
+`--verbose` enables diagnostic logs. Without a database path,
 the session starts with an empty in-memory database. Type declarations do not
 create tables; use an externally initialized file for table queries.
 
@@ -42,6 +47,9 @@ exits and discards incomplete input.
 ## Bind query parameters
 
 Declare a parameter in a normal submission:
+
+The following Decimal example uses DuckDB. With SQLite, use supported Int, Bool,
+String, or finite Float parameters instead.
 
 ```la
 param minimum_amount: Decimal;

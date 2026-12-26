@@ -18,17 +18,26 @@ For the shared-library environment supplied by this repository:
 
 ```sh
 nix develop
-python examples/setup_duckdb.py
+python examples/setup_example_dbs.py
 cargo run -- compile --db examples/v0.duckdb examples/v0.la
 cargo run -- run --db examples/v0.duckdb examples/v0.la
 cargo run -- repl --db examples/v0.duckdb
+cargo run -- run sqlite examples/hello.la examples/v0.sqlite
 ```
 
-The setup script recreates its output database; use it only on disposable sample
+The setup script recreates both output databases; use it only on disposable sample
 data. `examples/v0.duckdb` contains six customers (including one without sales),
-eleven sales, and flattened/native invoice tables. Tutorial SQL instead creates
+eleven sales, and flattened/native invoice tables. `examples/v0.sqlite` has the
+same customers, sales, and flattened invoices, but no native STRUCT table and
+approximate REAL sales amounts. Decimal-based `v0.la` stays DuckDB-only. Use
+`python examples/setup_example_dbs.py --sqlite-only` when the DuckDB CLI is not
+available. Optional positional output paths let tests build disposable databases
+elsewhere. Each output is replaced only after that engine's setup succeeds;
+the two database replacements are not a single transaction. Tutorial SQL instead creates
 the separate `tutorial.duckdb` dataset with three customers and three sales.
 The public [installation guide](../how-to/install-la.md) explains command installation.
+See [example database setup](example-databases.md) for copy-paste commands,
+expected results, custom output paths, and replacement safety.
 
 For a self-contained build that compiles DuckDB from source:
 
@@ -42,6 +51,7 @@ cargo run --no-default-features --features duckdb-bundled -- run --db examples/v
 | --- | --- |
 | `duckdb-system` (default) | Links/downloads DuckDB's shared library; no C++ compile |
 | `duckdb-bundled` | Compiles DuckDB's C++ source tree for a self-contained build |
+| `sqlite-backend` (default) | Bundled SQLite adapter, selectable with positional `sqlite` on compile/run/repl |
 
 ## Test
 
@@ -57,6 +67,21 @@ the native DuckDB library:
 ```sh
 cargo test --no-default-features
 cargo run --no-default-features -- test examples/example-tests.la
+```
+
+The example database setup tests use Python's standard library only:
+
+```sh
+python -m unittest discover -s tests -p test_setup_example_dbs.py
+```
+
+SQLite adapter coverage runs without DuckDB. Normal builds include both adapters
+and run cross-engine execution comparisons:
+
+```sh
+cargo test --no-default-features --features sqlite-backend
+cargo run --no-default-features --features sqlite-backend --example sqlite-backend
+nix develop -c cargo test
 ```
 
 The CLI has argument-parsing tests in `src/main.rs`; end-to-end behavior is
@@ -90,12 +115,14 @@ cargo fmt --check
 ## Repository layout
 
 SQL query shaping is shared in `src/sql.rs`. Target-specific rendering is exposed
-through `SqlDialect` in `src/sql/dialect.rs`; `DuckDbDialect` is the only current
-implementation. Library callers can select a dialect explicitly with
+through `SqlDialect` in `src/sql/dialect.rs`; `DuckDbDialect` and `SqliteDialect`
+are available independently of their drivers. Library callers can select a dialect explicitly with
 `sql::compile_query_with_dialect`, while existing compilation APIs default to
 DuckDB. See [backend contracts](backend-contracts.md#sql-dialect-boundary) for the
 adapter responsibilities and remaining SQLite work. Dialect regression tests
 live in `tests/sql_dialects.rs` and do not require a native database library.
+SQLite execution coverage lives in `tests/sqlite_backend.rs`, behind the optional
+feature. See [SQLite backend development](sqlite-backend.md) for the current subset.
 
 CLI arguments and help are implemented directly in `src/main.rs` using
 `std::env::args`; there is no CLI argument-parsing dependency. `rustyline` provides

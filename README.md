@@ -16,9 +16,10 @@ list and [roadmap](docs/explanation/roadmap.md) for priorities and deferred work
 The current scope is query-only, with DuckDB stabilization ahead of additional
 backends or language expansion.
 
-SQLite preparation has started with an explicit SQL dialect interface and shared
-query shaping. DuckDB is still the only executable backend; SQLite and CLI backend
-selection are not available yet. See the [backend contributor notes](docs/internal/backend-contracts.md#sql-dialect-boundary).
+DuckDB and SQLite are included in normal builds. Choose the engine explicitly
+with `la run sqlite query.la data.db` (or `duckdb`); omitting it keeps the DuckDB
+default. SQLite supports a conservative subset, not full numeric parity.
+See [SQLite backend development](docs/internal/sqlite-backend.md).
 
 ## Language at a glance
 
@@ -57,8 +58,8 @@ expects from a table — it does not create tables or install database constrain
 
 ## Build
 
-La requires Rust and Cargo. The default build uses the DuckDB system/shared
-library feature configured by the crate:
+La requires Rust, Cargo, and a C toolchain. The default build includes bundled
+SQLite and the DuckDB system/shared library feature configured by the crate:
 
 ```sh
 cargo build
@@ -69,6 +70,15 @@ To compile DuckDB from source for a bundled build:
 ```sh
 cargo build --no-default-features --features duckdb-bundled
 ```
+
+To build and exercise the SQLite adapter without DuckDB:
+
+```sh
+cargo run --no-default-features --features sqlite-backend --example sqlite-backend
+```
+
+The example initializes its own in-memory database. Ordinary CLI table queries
+require an existing, externally initialized database.
 
 ## Use the CLI
 
@@ -102,6 +112,10 @@ cargo run -- compile --db examples/v0.duckdb examples/v0.la
 # Compile and execute a query
 cargo run -- run --db examples/v0.duckdb examples/v0.la
 
+# Prepare the example databases, then test SQLite
+python examples/setup_example_dbs.py
+cargo run -- run sqlite examples/hello.la examples/v0.sqlite
+
 # Execute with an external, typed value (bound separately from SQL)
 cargo run -- run --db examples/v0.duckdb --param minimum_amount=100.00 examples/parameterized-query.la
 
@@ -114,7 +128,20 @@ A bare `cargo run -- examples/v0.la` is shorthand for `parse`.
 The compiler writes generated SQL to `target/<source-name>.sql`. Use
 `cargo run -- --help` or see the [CLI reference](docs/reference/cli.md) for
 commands and options. A sample database can be prepared with
-[`examples/setup_duckdb.py`](examples/setup_duckdb.py).
+[`examples/setup_example_dbs.py`](examples/setup_example_dbs.py), which creates
+`examples/v0.duckdb` and `examples/v0.sqlite`. To prepare only SQLite without
+the DuckDB CLI, use `python examples/setup_example_dbs.py --sqlite-only`.
+Setup replaces disposable sample databases. SQLite's sales amounts use approximate
+REAL storage, not Decimal; the Decimal-based `v0.la` remains a DuckDB example.
+
+With an installed `la`, the SQLite smoke test is:
+
+```sh
+la run sqlite examples/hello.la examples/v0.sqlite
+```
+
+It returns `value = 1`. See [example database setup](docs/internal/example-databases.md)
+for both engines, SQLite-only preparation, and custom output paths.
 
 ## Example programs
 
@@ -148,6 +175,7 @@ The [`examples/`](examples/) directory contains runnable La sources:
 - [Data assertions](docs/how-to/validate-query-data.md) — explicit validation through SQL
 - [Syntax and expressions](docs/reference/syntax.md) — language rules and glossary
 - [CLI reference](docs/reference/cli.md) — arguments, commands, and outputs
+- [Example databases](docs/internal/example-databases.md) — prepare and test the repository's DuckDB and SQLite samples
 - [Feature overview and scope](docs/explanation/overview.md) — supported features and boundaries
 - [Roadmap](docs/explanation/roadmap.md) — priorities, stabilization gate, and deferred work
 

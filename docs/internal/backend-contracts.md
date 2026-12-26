@@ -5,9 +5,10 @@ A target adapter must preserve those rules or reject the query. It must never
 silently implement exact Decimal arithmetic with binary Float operations.
 
 This is a compiler/type-metadata boundary, not runtime input validation. DuckDB
-remains the only connector and SQL emitter. The other native capability profiles
-are conservative reference models for adapter development, not executable backend
-support or a certificate of complete dialect equivalence.
+remains the default backend; the SQLite adapter
+supports a conservative subset. Other native capability profiles are reference
+models for adapter development, not executable support or a certificate of
+complete dialect equivalence.
 
 ## Compiler boundary
 
@@ -55,11 +56,16 @@ describe the adapter's implemented behavior, not optimistic native engine suppor
 Catalog-aware contract checks and transactional preflight execution are still the
 responsibility of the backend, not the dialect.
 
-This is the first SQLite preparation step, **not SQLite support**. DuckDB remains
-the only implemented dialect and connector. Next steps are a SQLite driver and
-catalog adapter, semantic-preserving rendering (or explicit rejection), CLI/REPL
-backend selection, and cross-engine execution tests. There is no `sqlite-backend`
-Cargo feature or `--backend` CLI flag yet.
+`SqliteDialect` provides conservative SQLite rendering, and `sqlite-backend`
+enables the optional bundled `rusqlite` driver. Its `SqliteBackend` checks the
+catalog, binds parameters, and executes assertion preflights in the same
+transaction as the consuming query. Unsupported numeric contracts are rejected,
+not relaxed. See [SQLite backend development](sqlite-backend.md) for supported
+operations and the library example. CLI backend selection is positional:
+`la run sqlite query.la data.db`, `la compile sqlite query.la data.db`, and
+`la repl sqlite data.db`; there is no `--backend` flag or auto-detection.
+`BackendKind::open` supplies one persistent connection for a command/session,
+and the shared CLI pipeline uses the `Backend` interface at every stage.
 
 `tests/sql_dialects.rs` covers explicit/legacy DuckDB equivalence across example
 queries, target-specific contract checks, nested/preflight hook routing, and

@@ -5,6 +5,9 @@
 
 use crate::{backend::capabilities::BackendCapabilities, ir, parameters::Parameter};
 
+mod sqlite;
+pub use sqlite::SqliteDialect;
+
 /// Rendering and contract boundary for a SQL target, independent of its driver.
 /// Implement every hook explicitly: another engine must not inherit DuckDB syntax.
 pub trait SqlDialect {
@@ -26,7 +29,7 @@ pub trait SqlDialect {
     fn field_access(&self, sql: &str, field: &str) -> Result<String, String>;
 }
 
-/// The currently supported executable SQL target.
+/// DuckDB SQL rendering, independent of the optional driver.
 pub struct DuckDbDialect;
 
 impl SqlDialect for DuckDbDialect {

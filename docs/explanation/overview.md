@@ -2,8 +2,10 @@
 
 La is a statically checked, functional **query language**. It provides composable
 relational pipelines, trustworthy query types, and actionable diagnostics, while
-delegating execution and optimization to the database. DuckDB is the only
-implemented backend. The current prototype version is **v0.0.1**.
+delegating execution and optimization to the database. DuckDB is the default
+backend; `run`, `compile`, and `repl` also accept a positional `sqlite` selector.
+The [SQLite adapter](../internal/sqlite-backend.md) supports a conservative subset;
+numeric parity remains future work. The current prototype version is **v0.0.1**.
 
 La is query-only today: it reads existing tables and computes results. Declaring
 a type does not create storage, modify rows, install constraints, or validate all

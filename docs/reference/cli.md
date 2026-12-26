@@ -1,6 +1,6 @@
 # CLI reference
 
-La checks source, emits DuckDB SQL, and optionally executes it. For interactive
+La checks source, emits SQL for DuckDB or SQLite, and optionally executes it. For interactive
 usage and troubleshooting, see [Use the REPL](../how-to/use-the-repl.md).
 
 ## Commands
@@ -18,19 +18,33 @@ and parameter options. Help does not read source files or open a database.
 | `la parse [--show] <file.la>` | Parse, resolve names, and check types/shapes; `--show` prints the AST | Not used |
 | `la fmt [--check] <file.la>` | Format in place; `--check` checks without writing | Not used |
 | `la test <path>` | Evaluate scalar example tests in a file or recursively discovered directory | Not used |
-| `la compile [--native-adts] --db <db> <file.la>` | Check the catalog/contracts and emit SQL | Required |
-| `la run [--native-adts] [--db <db>] [--param name=value] <file.la>` | Compile and execute | Defaults to `:memory:` |
-| `la repl [--native-adts] [--db <db>]` | Start a stateful interactive session | Defaults to `:memory:` |
+| `la compile [duckdb\|sqlite] [--native-adts] <file.la> <db>` | Check the catalog/contracts and emit SQL | Required |
+| `la run [duckdb\|sqlite] [--native-adts] [--param name=value] <file.la> [db]` | Compile and execute | Defaults to `:memory:` |
+| `la repl [duckdb\|sqlite] [--native-adts] [db]` | Start a stateful interactive session | Defaults to `:memory:` |
 
 `--native-adts` requires compatible native DuckDB STRUCT storage for payload
-ADTs. Without the flag, compatible native layouts may be selected automatically;
+ADTs and is rejected with SQLite. Without the flag, compatible native DuckDB layouts may be selected automatically;
 otherwise flattened columns are used. See [native ADT setup](../how-to/use-native-adts.md).
 `parse`, `fmt`, and `test` reject database and native-layout flags.
 
 ## Database arguments
 
-Prefer `--db <path>` consistently for `compile`, `run`, and `repl`. Positional
-database arguments remain supported without warnings:
+Put the backend name before positional paths on `compile`, `run`, and `repl`:
+
+```sh
+la compile sqlite query.la data.db
+la run sqlite query.la data.db
+la repl sqlite data.db
+la run duckdb query.la data.db
+```
+
+Normal builds include both drivers. Omitting the selector preserves the DuckDB
+default; file names, extensions, and file contents do not select an engine.
+PostgreSQL, Snowflake, and other remote adapters are not implemented. SQLite has
+a [conservative supported subset](../internal/sqlite-backend.md), including
+explicit numeric rejections rather than silent changes to La semantics.
+
+Existing commands remain supported without warnings:
 
 ```sh
 la compile query.la data.duckdb
@@ -38,15 +52,24 @@ la run query.la data.duckdb
 la repl data.duckdb
 ```
 
-For `compile`/`run`, the first positional argument is always the La source file;
-the second is the database. For `repl`, the only positional argument is the
-database. Specify the database once: repeating `--db` or mixing named and
+After the optional selector, `compile`/`run` take the source file then the
+database; `repl` takes only the database. Options may appear around these
+arguments, and `--db <path>` can replace the positional database path:
+
+```sh
+la run sqlite --db data.db --param minimum=2 query.la
+```
+
+The backend must be the first positional token. A source/database file literally
+named `sqlite` or `duckdb` in that position can be passed as `./sqlite` or
+`./duckdb` to avoid interpreting it as a selector. Specify the database once:
+repeating `--db` or mixing named and
 positional database arguments is an argument error. A missing `--db` value is
 also an error. `compile` requires a database argument in either form.
 
 `:memory:` selects a fresh, empty database for the command/session. La does not
 create tables or run DDL from source, so ordinary queries over declared tables
-need an already initialized database file. Create it externally with DuckDB,
+need an already initialized database file. Create it externally with the chosen engine,
 then pass its path; see [prepare the tutorial database](../tutorial/prepare-sample-database.md).
 An embedding application may initialize its own connection before using the
 compiler/backend APIs, but the CLI does not provide an initialization hook.
@@ -64,7 +87,7 @@ la run --db examples/v0.duckdb --param minimum_amount=100.00 examples/parameteri
 `compile` also generates SQL without values. Names are case-sensitive. All
 parameters used by any query must be supplied before execution begins; unused
 declarations may be omitted. Unknown names, duplicates, wrong types, NULL for non-nullable types,
-and out-of-range values are errors. Values are bound through DuckDB's prepared
+and out-of-range values are errors. Values are bound through the selected driver's prepared
 statement API, never interpolated into SQL.
 
 | Declared type | Value syntax | Shell example |
@@ -75,6 +98,9 @@ statement API, never interpolated into SQL.
 | `Bool` | `true` or `false` | `--param enabled=true` |
 | `String` | Double-quoted La string with its usual escapes | `--param 'name="O\u{27}Brien"'` |
 | Any nullable type | Unquoted `null` | `--param name=null` |
+
+SQLite rejects Decimal parameters and non-finite Float bindings. SQLite Boolean
+results display as storage integers `0`/`1`; DuckDB displays `false`/`true`.
 
 The declared type determines how each value is parsed. For the example's
 `param minimum_amount: Decimal`, these supply the same exact threshold:
@@ -160,7 +186,7 @@ Applicable stages run in this order:
 
 1. Syntax parsing.
 2. Name/schema resolution and type/pipeline-shape checking.
-3. DuckDB catalog compatibility (`compile`/`run`).
+3. Selected-backend catalog compatibility (`compile`/`run`).
 4. Backend semantic-contract checks (`compile`/`run`).
 5. SQL emission (`compile`/`run`).
 6. Validation of supplied parameter names, types, ranges, and required values (`run`).
@@ -178,6 +204,8 @@ failure exits 1 for `run` or returns an error to the REPL prompt. The transactio
 boundary is one asserted query, not the entire source file. Parameters used
 only by a check are still required and appear in the query's parameter manifest.
 See [Validate query data](../how-to/validate-query-data.md).
+SQLite error paths use an adapter-registered `la_error` function; generated
+assertion/ADT SQL cannot be run unchanged in an ordinary SQLite CLI connection.
 
 `compile` prints SQL. `run` prints check progress and query results. Both write
 `target/<source-stem>.sql` relative to the working directory, creating `target/`
@@ -221,9 +249,21 @@ la test examples/example-tests.la
 la compile --db data.duckdb query.la
 la run --db data.duckdb query.la
 la repl --db data.duckdb
+la run sqlite query.la data.db
+la compile sqlite query.la data.db
+la repl sqlite data.db
 ```
 
 These commands use an installed `la` executable; see [installation](../how-to/install-la.md).
+For ready-to-run checkout fixtures, see [example database setup](../internal/example-databases.md).
+Once those files are prepared, the same source can exercise both engines:
+
+```sh
+la run sqlite examples/hello.la examples/v0.sqlite
+la run duckdb examples/hello.la examples/v0.duckdb
+```
+
+Both return `value = 1`; the Decimal-based `examples/v0.la` remains DuckDB-only.
 From a source checkout, prefix arguments with `cargo run --` instead; build
 profiles and development-shell instructions belong in the
 [development guide](../internal/development.md).

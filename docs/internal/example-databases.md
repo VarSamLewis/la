@@ -54,6 +54,27 @@ extensions do not choose an engine, and there is no automatic format detection.
 Normal builds include both drivers; no extra build flags are required. If an
 installed command does not recognize the selector, [reinstall it](../how-to/install-la.md#update-an-installed-command).
 
+## Run the Python and Node examples
+
+All three language-binding scripts read the existing `examples/v0.sqlite`:
+
+```sh
+python examples/python_bindings.py
+node examples/javascript_bindings.mjs
+node examples/typescript_bindings.ts
+```
+
+Build/install their bindings first using [run the binding examples](binding-examples.md).
+That guide uses SQLite-only builds, avoiding the much slower bundled DuckDB C++
+build. The TypeScript script requires Node 24 or Node 22.18+ with type stripping.
+If the SQLite file already exists, there is no need to rerun database setup.
+
+Each script lists sales with IDs at least 9, then fetches sale ID 10 through a
+separate bound parameter. They print identical output while preserving native
+Python tuple/int/float and Node object/bigint/number results internally. The
+sample SQLite amounts are La `Float`, not exact Decimal. Int IDs are used for
+filtering because Float comparisons are not currently adapted for SQLite.
+
 ## Test DuckDB
 
 After running setup for both engines:

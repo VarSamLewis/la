@@ -150,22 +150,57 @@ The PyO3-based Python package provides SQLite-style connections and cursors:
 ```python
 import la
 
-with la.connect("data.sqlite", backend="sqlite") as connection:
+with la.connect("examples/v0.sqlite", backend="sqlite") as connection:
     cursor = connection.execute('''
-        type Customer = { CUSTOMER_ID: Int, NAME: String }
-        table<Customer>("CUSTOMER") |> order_by(.CUSTOMER_ID)
-    ''')
-    rows = cursor.fetchall()
+        param sale_id: Int
+        type Sale = { SALE_ID: Int, CUSTOMER_ID: Int, AMOUNT: Float }
+        table<Sale>("SALES") |> filter(.SALE_ID == sale_id) |> limit(1)
+    ''', {"sale_id": 10})
+    sale = cursor.fetchone()  # (10, 1, 3.5), or None if no sale matches
 ```
 
 Queries use existing databases and return typed tuple rows. Named parameter
 dictionaries, cursor iteration, and column metadata are supported. The default
 package build includes SQLite; DuckDB is optional. See the [Python API](docs/reference/python.md)
-and [binding development guide](docs/internal/python-bindings.md).
+and [binding development guide](docs/internal/python-bindings.md). The runnable
+[`python_bindings.py`](examples/python_bindings.py) example queries the existing
+SQLite sample and prints the same table and ID lookup as the Node examples.
+
+## JavaScript and TypeScript bindings
+
+The Node.js package provides async queries, object rows, and TypeScript declarations:
+
+```javascript
+import { connect } from 'la-query';
+
+const connection = await connect('examples/v0.sqlite', { backend: 'sqlite' });
+try {
+    const { rows } = await connection.execute(`
+        param sale_id: Int
+        type Sale = { SALE_ID: Int, CUSTOMER_ID: Int, AMOUNT: Float }
+        table<Sale>("SALES") |> filter(.SALE_ID == sale_id) |> limit(1)
+    `, { sale_id: 10n });
+    const sale = rows[0]; // { SALE_ID: 10n, CUSTOMER_ID: 1n, AMOUNT: 3.5 }, or undefined
+} finally {
+    await connection.close();
+}
+```
+
+Use the **SQLite-only build** for the examples; it avoids compiling DuckDB.
+The full default build includes both engines and compiles DuckDB from source.
+Int values use `bigint`; Decimal results, when using DuckDB, use exact strings.
+The Node package is currently local/private;
+see the [API reference](docs/reference/javascript.md) and
+[build guide](docs/internal/javascript-bindings.md). Runnable examples are
+[`javascript_bindings.mjs`](examples/javascript_bindings.mjs) and
+[`typescript_bindings.ts`](examples/typescript_bindings.ts), with commands at the top.
+
+Follow [run the binding examples](docs/internal/binding-examples.md) for both
+languages' build/run commands, existing database setup, and matching expected output.
 
 ## Example programs
 
-The [`examples/`](examples/) directory contains runnable La sources:
+The [`examples/`](examples/) directory contains runnable La sources and binding examples:
 
 | Example | What it shows |
 | --- | --- |
@@ -184,6 +219,9 @@ The [`examples/`](examples/) directory contains runnable La sources:
 | `parameterized-query.la` | Typed external values supplied with `--param`, using database parameter binding. |
 | `example-tests.la` | Backend-independent scalar tests with local bindings and Boolean expectations. |
 | `assertions.la` | Passing and intentionally failing SQL assertion queries. The second query exits 1 on the sample database. |
+| `python_bindings.py` | SQLite cursor queries, matching table output, and a parameterized single-sale lookup. |
+| `javascript_bindings.mjs` | Async SQLite queries with object rows and BigInt IDs. |
+| `typescript_bindings.ts` | The same Node binding workflow with TypeScript declarations. |
 
 ## Documentation
 
@@ -195,6 +233,9 @@ The [`examples/`](examples/) directory contains runnable La sources:
 - [Data assertions](docs/how-to/validate-query-data.md) — explicit validation through SQL
 - [Syntax and expressions](docs/reference/syntax.md) — language rules and glossary
 - [CLI reference](docs/reference/cli.md) — arguments, commands, and outputs
+- [Python API](docs/reference/python.md) — connections, cursors, and typed parameters
+- [JavaScript and TypeScript API](docs/reference/javascript.md) — async queries and exact value mappings
+- [Run the binding examples](docs/internal/binding-examples.md) — SQLite-only builds, ID lookups, and matching output
 - [Example databases](docs/internal/example-databases.md) — prepare and test the repository's DuckDB and SQLite samples
 - [Feature overview and scope](docs/explanation/overview.md) — supported features and boundaries
 - [Roadmap](docs/explanation/roadmap.md) — priorities, stabilization gate, and deferred work

@@ -6,26 +6,69 @@ It is not a complete Python DB-API implementation and does not accept raw SQL.
 
 ## Example
 
-Against an existing SQLite database with a `CUSTOMER` table:
+Query the existing `SALES` table in the SQLite sample database, then fetch one
+sale by ID. The runnable version is
+[`examples/python_bindings.py`](../../examples/python_bindings.py). See
+[run the binding examples](../internal/binding-examples.md) for local installation
+and sample-database preparation.
 
 ```python
 import la
 
 query = '''
-param minimum: Int
-type Customer = { CUSTOMER_ID: Int, NAME: String }
+param minimum_id: Int
+type Sale = { SALE_ID: Int, CUSTOMER_ID: Int, AMOUNT: Float }
 
-table<Customer>("CUSTOMER")
-|> filter(.CUSTOMER_ID >= minimum)
-|> order_by(.CUSTOMER_ID)
+table<Sale>("SALES")
+|> filter(.SALE_ID >= minimum_id)
+|> order_by(.SALE_ID)
 '''
 
-with la.connect("data.sqlite", backend="sqlite") as connection:
+lookup_query = '''
+param sale_id: Int
+type Sale = { SALE_ID: Int, CUSTOMER_ID: Int, AMOUNT: Float }
+
+table<Sale>("SALES")
+|> filter(.SALE_ID == sale_id)
+|> limit(1)
+'''
+
+def format_row(row):
+    sale_id, customer_id, amount = row
+    return f"{sale_id} | {customer_id} | {amount:.2f}"
+
+with la.connect("examples/v0.sqlite", backend="sqlite") as connection:
     cursor = connection.cursor()
-    cursor.execute(query, {"minimum": 2})
-    for customer_id, name in cursor:
-        print(customer_id, name)
+    cursor.execute(query, {"minimum_id": 9})
+    print(" | ".join(column[0] for column in cursor.description))
+    for row in cursor.fetchall():
+        print(format_row(row))
+
+    cursor.execute(lookup_query, {"sale_id": 10})
+    row = cursor.fetchone()
+    print()
+    print("Sale with ID 10:", format_row(row) if row is not None else "not found")
 ```
+
+Output with the sample data, identical to the JavaScript/TypeScript examples:
+
+```text
+SALE_ID | CUSTOMER_ID | AMOUNT
+9 | 2 | 31.00
+10 | 1 | 3.50
+11 | 5 | 12.00
+
+Sale with ID 10: 10 | 1 | 3.50
+```
+
+The lookup binds `sale_id` separately from the La source; it does not interpolate
+the ID. `fetchone()` returns `None` if there is no matching row. Each execution
+is independent, so each query includes its own schema declaration.
+
+The sample SQLite amounts are approximate REAL values, declared as La `Float`.
+Formatting them to two decimal places is only presentation, not exact Decimal
+conversion. Filtering uses Int sale IDs because the SQLite adapter currently
+rejects Float comparisons whose full La semantics it cannot preserve.
 
 Database creation and loading remain external to La. A La schema describes an
 existing table; it does not create one.

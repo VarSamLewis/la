@@ -45,11 +45,15 @@ follow the tutorials to run a query.
 - [Relational operators](reference/operators.md) — pipelines, joins, aggregates, and ordering.
 - [CLI](reference/cli.md) — arguments, commands, outputs, and exit codes.
 - [Python API](reference/python.md) — SQLite-style connections, cursors, and typed parameters.
+- [JavaScript and TypeScript API](reference/javascript.md) — async Node.js queries and exact values.
 
 ## Contributor documentation
 
 - [Development](internal/development.md) — build, test, and repository setup.
+- [Run the binding examples](internal/binding-examples.md) — SQLite-only Python/Node builds,
+  an existing sample database, matching output, and single-row ID lookups.
 - [Python bindings](internal/python-bindings.md) — PyO3 development, tests, and wheel builds.
+- [JavaScript bindings](internal/javascript-bindings.md) — napi-rs development, tests, and packaging.
 - [Example databases](internal/example-databases.md) — prepare both sample files
   and run the SQLite/DuckDB smoke tests.
 - [Typed IR](internal/ir.md) — planning representation.

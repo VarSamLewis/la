@@ -4,3 +4,6 @@ __pycache__/
 *.so
 /bindings/python/.venv/
 /bindings/python/dist/
+*.node
+node_modules/
+/bindings/node/*.tgz

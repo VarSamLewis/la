@@ -1,0 +1,22 @@
+[package]
+name = "la-node"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["sqlite-backend", "duckdb-bundled"]
+sqlite-backend = ["la/sqlite-backend"]
+duckdb-system = ["la/duckdb-system"]
+duckdb-bundled = ["la/duckdb-bundled"]
+
+[dependencies]
+la = { path = "../..", default-features = false }
+napi = { version = "3", default-features = false, features = ["napi6", "async"] }
+napi-derive = "3"
+
+[build-dependencies]
+napi-build = "2"

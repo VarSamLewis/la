@@ -32,6 +32,21 @@ assumed to be published to a package index.
 The integration tests create disposable existing databases through Python's
 `sqlite3`. Tests for backends not built into the extension are skipped.
 
+## Run the SQLite example
+
+With the extension installed and `examples/v0.sqlite` already prepared:
+
+```sh
+python examples/python_bindings.py
+```
+
+The script reads existing sales, prints a table, and fetches one sale by a bound
+ID using `fetchone()`. Its output matches the JavaScript and TypeScript scripts.
+It does not initialize or replace the database. Amounts are La Float values from
+SQLite REAL storage; filtering uses Int IDs, not unsupported Float comparisons.
+For initial installation without editable development, optional database setup,
+and the exact expected output, see [run the binding examples](binding-examples.md).
+
 ## DuckDB
 
 To include both SQLite and the repository's shared-library DuckDB backend:

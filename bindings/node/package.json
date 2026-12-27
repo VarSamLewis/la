@@ -1,0 +1,28 @@
+{
+  "name": "la-query",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Async JavaScript and TypeScript bindings for the La query language",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./index.js"
+    }
+  },
+  "engines": { "node": ">=22" },
+  "files": ["index.js", "index.mjs", "index.d.ts", "la.node", "README.md"],
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "build:dev": "node scripts/build.cjs --dev --system-duckdb",
+    "build:sqlite": "node scripts/build.cjs --sqlite-only",
+    "test": "node --test tests/api.test.cjs",
+    "test:types": "tsc --noEmit -p tests/tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  }
+}

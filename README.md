@@ -143,6 +143,26 @@ la run sqlite examples/hello.la examples/v0.sqlite
 It returns `value = 1`. See [example database setup](docs/internal/example-databases.md)
 for both engines, SQLite-only preparation, and custom output paths.
 
+## Python bindings
+
+The PyO3-based Python package provides SQLite-style connections and cursors:
+
+```python
+import la
+
+with la.connect("data.sqlite", backend="sqlite") as connection:
+    cursor = connection.execute('''
+        type Customer = { CUSTOMER_ID: Int, NAME: String }
+        table<Customer>("CUSTOMER") |> order_by(.CUSTOMER_ID)
+    ''')
+    rows = cursor.fetchall()
+```
+
+Queries use existing databases and return typed tuple rows. Named parameter
+dictionaries, cursor iteration, and column metadata are supported. The default
+package build includes SQLite; DuckDB is optional. See the [Python API](docs/reference/python.md)
+and [binding development guide](docs/internal/python-bindings.md).
+
 ## Example programs
 
 The [`examples/`](examples/) directory contains runnable La sources:

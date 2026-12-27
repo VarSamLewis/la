@@ -38,6 +38,24 @@ impl DuckDbBackend {
         )>,
         assertion: Option<&str>,
     ) -> Result<String, String> {
+        let (headers, rows) =
+            self.select_map(sql, bindings, assertion, |_, value| Ok(format_value(value)))?;
+        Ok(render_table(
+            &headers.iter().map(String::as_str).collect::<Vec<_>>(),
+            &rows,
+        ))
+    }
+
+    fn select_map<T>(
+        &self,
+        sql: &str,
+        bindings: Option<(
+            &crate::parameters::Bindings,
+            &[crate::parameters::Parameter],
+        )>,
+        assertion: Option<&str>,
+        convert: impl Fn(usize, ValueRef<'_>) -> Result<T, duckdb::Error>,
+    ) -> Result<(Vec<String>, Vec<Vec<T>>), String> {
         let failure = |err: duckdb::Error| {
             if let Some(message) = assertion {
                 let expected = format!("assertion failed: {message}");
@@ -104,13 +122,53 @@ impl DuckDbBackend {
         let mut result_rows = Vec::new();
         while let Some(row) = rows.next().map_err(failure)? {
             let values = (0..count)
-                .map(|index| row.get_ref(index).map(format_value))
+                .map(|index| row.get_ref(index).and_then(|value| convert(index, value)))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(failure)?;
             result_rows.push(values);
         }
-        let headers = headers.iter().map(String::as_str).collect::<Vec<_>>();
-        Ok(render_table(&headers, &result_rows))
+        Ok((headers, result_rows))
+    }
+
+    fn with_query<T>(
+        &self,
+        query: &crate::parameters::CompiledQuery,
+        bindings: &crate::parameters::Bindings,
+        execute: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        bindings.check(query)?;
+        let asserted = !query.assertions.is_empty();
+        if asserted {
+            self.connection.execute_batch("BEGIN TRANSACTION").map_err(|error| {
+                format!("could not begin assertion validation transaction (asserted queries require no active transaction): {error}")
+            })?;
+        }
+        let result = (|| {
+            for assertion in &query.assertions {
+                let bound = (!assertion.parameters.is_empty())
+                    .then_some((bindings, assertion.parameters.as_slice()));
+                self.select_checked(&assertion.sql, bound, Some(&assertion.message))?;
+            }
+            execute()
+        })();
+        if !asserted {
+            return result;
+        }
+        match result {
+            Ok(output) => {
+                if let Err(error) = self.connection.execute_batch("COMMIT") {
+                    let _ = self.connection.execute_batch("ROLLBACK");
+                    return Err(format!(
+                        "could not commit assertion validation transaction: {error}"
+                    ));
+                }
+                Ok(output)
+            }
+            Err(error) => match self.connection.execute_batch("ROLLBACK") {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
+            },
+        }
     }
     pub fn open(path: &str) -> Result<Self, String> {
         let connection = Connection::open(path)
@@ -673,53 +731,68 @@ impl Backend for DuckDbBackend {
         query: &crate::parameters::CompiledQuery,
         bindings: &crate::parameters::Bindings,
     ) -> Result<String, String> {
-        bindings.check(query)?;
-        if !query.assertions.is_empty() {
-            // Separate statements prevent downstream LIMIT/filter/projection
-            // pruning from bypassing a check. A transaction gives checks and
-            // the final SELECT the same database snapshot.
-            self.connection.execute_batch("BEGIN TRANSACTION").map_err(|error| {
-                format!("could not begin assertion validation transaction (asserted queries require no active transaction): {error}")
-            })?;
-            let result = (|| {
-                for assertion in &query.assertions {
-                    let bindings = if assertion.parameters.is_empty() {
-                        None
-                    } else {
-                        Some((bindings, assertion.parameters.as_slice()))
-                    };
-                    self.select_checked(&assertion.sql, bindings, Some(&assertion.message))?;
-                }
-                let bindings = if query.parameters.is_empty() {
-                    None
-                } else {
-                    Some((bindings, query.parameters.as_slice()))
-                };
-                self.select(query.result_sql(), bindings)
-            })();
-            match result {
-                Ok(output) => {
-                    if let Err(error) = self.connection.execute_batch("COMMIT") {
-                        let _ = self.connection.execute_batch("ROLLBACK");
-                        return Err(format!(
-                            "could not commit assertion validation transaction: {error}"
-                        ));
-                    }
-                    return Ok(output);
-                }
-                Err(error) => {
-                    return match self.connection.execute_batch("ROLLBACK") {
-                        Ok(()) => Err(error),
-                        Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
-                    };
-                }
+        self.with_query(query, bindings, || {
+            if query.assertions.is_empty() && query.parameters.is_empty() {
+                return self.run(&query.sql);
             }
-        }
-        if query.parameters.is_empty() {
-            self.run(&query.sql)
-        } else {
-            self.select(&query.sql, Some((bindings, &query.parameters)))
-        }
+            let bound =
+                (!query.parameters.is_empty()).then_some((bindings, query.parameters.as_slice()));
+            self.select(query.result_sql(), bound)
+        })
+    }
+
+    fn query_rows(
+        &self,
+        query: &crate::parameters::CompiledQuery,
+        bindings: &crate::parameters::Bindings,
+        columns: &[ir::Field],
+    ) -> Result<Vec<Vec<crate::parameters::Value>>, String> {
+        use crate::parameters::Value;
+        self.with_query(query, bindings, || {
+            let bound =
+                (!query.parameters.is_empty()).then_some((bindings, query.parameters.as_slice()));
+            let (headers, rows) =
+                self.select_map(query.result_sql(), bound, None, |index, value| {
+                    let column = columns
+                        .get(index)
+                        .ok_or(duckdb::Error::InvalidColumnIndex(index))?;
+                    let invalid = || {
+                        duckdb::Error::InvalidColumnType(
+                            index,
+                            column.name.clone(),
+                            value.data_type(),
+                        )
+                    };
+                    Ok(match (value, column.ty.base()) {
+                        (ValueRef::Null, _) if column.ty.is_nullable() => Value::Null,
+                        (ValueRef::Boolean(v), ir::Type::Bool) => Value::Bool(v),
+                        (ValueRef::TinyInt(v), ir::Type::Int) => Value::Int(v.into()),
+                        (ValueRef::SmallInt(v), ir::Type::Int) => Value::Int(v.into()),
+                        (ValueRef::Int(v), ir::Type::Int) => Value::Int(v.into()),
+                        (ValueRef::BigInt(v), ir::Type::Int) => Value::Int(v),
+                        (ValueRef::HugeInt(v), ir::Type::Int) => {
+                            Value::Int(v.try_into().map_err(|_| invalid())?)
+                        }
+                        (ValueRef::UTinyInt(v), ir::Type::Int) => Value::Int(v.into()),
+                        (ValueRef::USmallInt(v), ir::Type::Int) => Value::Int(v.into()),
+                        (ValueRef::UInt(v), ir::Type::Int) => Value::Int(v.into()),
+                        (ValueRef::UBigInt(v), ir::Type::Int) => {
+                            Value::Int(v.try_into().map_err(|_| invalid())?)
+                        }
+                        (ValueRef::Float(v), ir::Type::Float) => Value::Float(v.into()),
+                        (ValueRef::Double(v), ir::Type::Float) => Value::Float(v),
+                        (ValueRef::Decimal(v), ir::Type::Decimal) => Value::Decimal(v.to_string()),
+                        (ValueRef::Text(v), ir::Type::String | ir::Type::Enum(_)) => {
+                            Value::String(std::str::from_utf8(v).map_err(|_| invalid())?.into())
+                        }
+                        _ => return Err(invalid()),
+                    })
+                })?;
+            if headers.len() != columns.len() {
+                return Err("DuckDB result column count does not match the La schema".into());
+            }
+            Ok(rows)
+        })
     }
 
     fn optimize_plan(&self, portable: &ir::Relation) -> Result<ir::Relation, String> {

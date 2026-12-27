@@ -1,3 +1,6 @@
+-- Run from the repository root:
+--   la run duckdb examples/payload_adt.la examples/v0.duckdb
+
 -- Payload ADT table schema using the portable flattened column representation.
 
 type Contact =

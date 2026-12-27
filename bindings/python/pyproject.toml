@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.10,<2"]
+build-backend = "maturin"
+
+[project]
+name = "la-query"
+version = "0.0.1"
+description = "SQLite-style Python bindings for the La query language"
+requires-python = ">=3.10"
+
+[tool.maturin]
+python-source = "python"
+module-name = "la._native"
+exclude = ["**/__pycache__/**", "**/*.pyc"]

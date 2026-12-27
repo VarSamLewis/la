@@ -44,10 +44,12 @@ follow the tutorials to run a query.
 - [Types and schemas](reference/types.md) — canonical type and numeric contracts.
 - [Relational operators](reference/operators.md) — pipelines, joins, aggregates, and ordering.
 - [CLI](reference/cli.md) — arguments, commands, outputs, and exit codes.
+- [Python API](reference/python.md) — SQLite-style connections, cursors, and typed parameters.
 
 ## Contributor documentation
 
 - [Development](internal/development.md) — build, test, and repository setup.
+- [Python bindings](internal/python-bindings.md) — PyO3 development, tests, and wheel builds.
 - [Example databases](internal/example-databases.md) — prepare both sample files
   and run the SQLite/DuckDB smoke tests.
 - [Typed IR](internal/ir.md) — planning representation.

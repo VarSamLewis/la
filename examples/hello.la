@@ -1,3 +1,6 @@
+-- Run from the repository root:
+--   la run duckdb examples/hello.la examples/v0.duckdb
+
 type Customer = {
     CUSTOMER_ID: Int,
     NAME: String

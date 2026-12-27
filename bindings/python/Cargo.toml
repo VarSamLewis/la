@@ -1,0 +1,19 @@
+[package]
+name = "la-python"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[features]
+default = ["sqlite-backend"]
+sqlite-backend = ["la/sqlite-backend"]
+duckdb-system = ["la/duckdb-system"]
+duckdb-bundled = ["la/duckdb-bundled"]
+
+[dependencies]
+la = { path = "../..", default-features = false }
+pyo3 = { version = "0.27.2", features = ["extension-module"] }

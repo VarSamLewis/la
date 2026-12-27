@@ -1,3 +1,6 @@
+// Run from the repository root (creates its own in-memory database):
+//   cargo run --no-default-features --features sqlite-backend --example sqlite-backend
+
 //! SQLite library workflow with application-owned in-memory schema setup.
 use la::{
     backend::{Backend, sqlite::SqliteBackend},

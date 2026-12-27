@@ -1,3 +1,6 @@
+-- Run from the repository root:
+--   la run duckdb examples/relational_functions.la examples/v0.duckdb
+
 -- Relational functions expand into one lazy relational plan; map projects rows.
 fn positive_sales(rows: Table<Sale>) -> Table<Sale> =
 rows |> filter(.AMOUNT > 0)

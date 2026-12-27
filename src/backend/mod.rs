@@ -88,6 +88,16 @@ pub trait Backend {
     fn run(&self, sql: &str) -> Result<String, String>;
     fn emit_sql(&self, plan: &ir::Relation) -> Result<String, String>;
 
+    /// Buffered, typed results for embedding. Never recover values from CLI text.
+    fn query_rows(
+        &self,
+        _query: &crate::parameters::CompiledQuery,
+        _bindings: &crate::parameters::Bindings,
+        _columns: &[ir::Field],
+    ) -> Result<Vec<Vec<crate::parameters::Value>>, String> {
+        Err("this backend does not support typed results".into())
+    }
+
     fn compile_query(
         &self,
         plan: &ir::Relation,
@@ -135,6 +145,14 @@ pub trait Backend {
 // Dynamic backend selection without losing optimized compilation, metadata,
 // parameter binding, or assertion handling to the trait's default methods.
 impl<B: Backend + ?Sized> Backend for Box<B> {
+    fn query_rows(
+        &self,
+        query: &crate::parameters::CompiledQuery,
+        bindings: &crate::parameters::Bindings,
+        columns: &[ir::Field],
+    ) -> Result<Vec<Vec<crate::parameters::Value>>, String> {
+        (**self).query_rows(query, bindings, columns)
+    }
     fn capabilities(&self) -> capabilities::BackendCapabilities {
         (**self).capabilities()
     }

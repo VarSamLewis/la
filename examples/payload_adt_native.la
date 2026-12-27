@@ -1,3 +1,6 @@
+-- Run from the repository root:
+--   la run duckdb --native-adts examples/payload_adt_native.la examples/v0.duckdb
+
 -- Same logical query as payload_adt.la against a DuckDB-native STRUCT column.
 
 type Contact =

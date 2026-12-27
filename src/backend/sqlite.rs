@@ -65,6 +65,16 @@ impl SqliteBackend {
         bindings: Option<(&Bindings, &[Parameter])>,
         assertion: Option<&str>,
     ) -> Result<String, String> {
+        self.select_with(sql, bindings, assertion, render_statement)
+    }
+
+    fn select_with<T>(
+        &self,
+        sql: &str,
+        bindings: Option<(&Bindings, &[Parameter])>,
+        assertion: Option<&str>,
+        collect: impl FnOnce(&mut Statement<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, String> {
         let failure = |error: rusqlite::Error| {
             if let Some(message) = assertion {
                 let expected = format!("assertion failed: {message}");
@@ -122,18 +132,49 @@ impl SqliteBackend {
                 .raw_bind_parameter(index, value)
                 .map_err(&failure)?;
         }
-        render_statement(&mut statement).map_err(failure)
+        collect(&mut statement).map_err(failure)
     }
 
-    fn execute_query(&self, query: &CompiledQuery, bindings: &Bindings) -> Result<String, String> {
-        for assertion in &query.assertions {
-            let bound = (!assertion.parameters.is_empty())
-                .then_some((bindings, assertion.parameters.as_slice()));
-            self.select(&assertion.sql, bound, Some(&assertion.message))?;
+    fn with_query<T>(
+        &self,
+        query: &CompiledQuery,
+        bindings: &Bindings,
+        execute: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        bindings.check(query)?;
+        let asserted = !query.assertions.is_empty();
+        if asserted {
+            // Never roll back a transaction that belongs to a caller.
+            self.connection.execute_batch("BEGIN TRANSACTION").map_err(|error| {
+                format!("could not begin assertion validation transaction (asserted queries require no active transaction): {error}")
+            })?;
         }
-        let bound =
-            (!query.parameters.is_empty()).then_some((bindings, query.parameters.as_slice()));
-        self.select(query.result_sql(), bound, None)
+        let result = (|| {
+            for assertion in &query.assertions {
+                let bound = (!assertion.parameters.is_empty())
+                    .then_some((bindings, assertion.parameters.as_slice()));
+                self.select(&assertion.sql, bound, Some(&assertion.message))?;
+            }
+            execute()
+        })();
+        if !asserted {
+            return result;
+        }
+        match result {
+            Ok(output) => {
+                if let Err(error) = self.connection.execute_batch("COMMIT") {
+                    let _ = self.connection.execute_batch("ROLLBACK");
+                    return Err(format!(
+                        "could not commit assertion validation transaction: {error}"
+                    ));
+                }
+                Ok(output)
+            }
+            Err(error) => match self.connection.execute_batch("ROLLBACK") {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
+            },
+        }
     }
 }
 
@@ -210,29 +251,63 @@ impl Backend for SqliteBackend {
     }
 
     fn run_query(&self, query: &CompiledQuery, bindings: &Bindings) -> Result<String, String> {
-        bindings.check(query)?;
-        if query.assertions.is_empty() {
-            return self.execute_query(query, bindings);
-        }
-        // A failed BEGIN must not roll back a caller-owned transaction.
-        self.connection.execute_batch("BEGIN TRANSACTION").map_err(|error| {
-            format!("could not begin assertion validation transaction (asserted queries require no active transaction): {error}")
-        })?;
-        match self.execute_query(query, bindings) {
-            Ok(output) => {
-                if let Err(error) = self.connection.execute_batch("COMMIT") {
-                    let _ = self.connection.execute_batch("ROLLBACK");
-                    return Err(format!(
-                        "could not commit assertion validation transaction: {error}"
-                    ));
+        self.with_query(query, bindings, || {
+            let bound =
+                (!query.parameters.is_empty()).then_some((bindings, query.parameters.as_slice()));
+            self.select(query.result_sql(), bound, None)
+        })
+    }
+
+    fn query_rows(
+        &self,
+        query: &CompiledQuery,
+        bindings: &Bindings,
+        columns: &[ir::Field],
+    ) -> Result<Vec<Vec<Value>>, String> {
+        self.with_query(query, bindings, || {
+            let bound =
+                (!query.parameters.is_empty()).then_some((bindings, query.parameters.as_slice()));
+            self.select_with(query.result_sql(), bound, None, |statement| {
+                if statement.column_count() != columns.len() {
+                    return Err(rusqlite::Error::InvalidColumnIndex(columns.len()));
                 }
-                Ok(output)
-            }
-            Err(error) => match self.connection.execute_batch("ROLLBACK") {
-                Ok(()) => Err(error),
-                Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
-            },
-        }
+                let mut rows = statement.raw_query();
+                let mut result = Vec::new();
+                while let Some(row) = rows.next()? {
+                    result.push(
+                        columns
+                            .iter()
+                            .enumerate()
+                            .map(|(index, column)| {
+                                let value = row.get_ref(index)?;
+                                let invalid = || {
+                                    rusqlite::Error::InvalidColumnType(
+                                        index,
+                                        column.name.clone(),
+                                        value.data_type(),
+                                    )
+                                };
+                                Ok(match (value, column.ty.base()) {
+                                    (ValueRef::Null, _) if column.ty.is_nullable() => Value::Null,
+                                    (ValueRef::Integer(v), ir::Type::Int) => Value::Int(v),
+                                    (ValueRef::Integer(v @ (0 | 1)), ir::Type::Bool) => {
+                                        Value::Bool(v == 1)
+                                    }
+                                    (ValueRef::Real(v), ir::Type::Float) => Value::Float(v),
+                                    (ValueRef::Text(v), ir::Type::String | ir::Type::Enum(_)) => {
+                                        Value::String(
+                                            std::str::from_utf8(v).map_err(|_| invalid())?.into(),
+                                        )
+                                    }
+                                    _ => return Err(invalid()),
+                                })
+                            })
+                            .collect::<rusqlite::Result<Vec<_>>>()?,
+                    );
+                }
+                Ok(result)
+            })
+        })
     }
 }
 

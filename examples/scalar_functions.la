@@ -1,3 +1,6 @@
+-- Run from the repository root:
+--   la run duckdb examples/scalar_functions.la examples/v0.duckdb
+
 -- Pure scalar functions are expanded into SQL expressions at compile time.
 fn classify(amount: Decimal) -> String =
 if amount >= 100 then "high"

@@ -21,6 +21,8 @@ pub mod check;
 pub mod error;
 /// Backend-independent, bounded scalar evaluation.
 pub mod eval;
+/// Embeddable compilation and typed query execution.
+pub mod execution;
 /// Source formatting and explicit style checks.
 pub mod fmt;
 /// Typed relational intermediate representation.

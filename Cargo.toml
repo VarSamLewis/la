@@ -3,6 +3,11 @@ name = "la"
 version = "0.0.1"
 edition = "2024"
 
+[workspace]
+members = ["bindings/python"]
+default-members = ["."]
+resolver = "3"
+
 [features]
 # Normal development uses duckdb-rs's linked/downloaded library mode, avoiding
 # a compile of the DuckDB C++ source tree.

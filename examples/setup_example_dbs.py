@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# Run from the repository root:
+#   python examples/setup_example_dbs.py
+# Or prepare only SQLite:
+#   python examples/setup_example_dbs.py --sqlite-only
+# Replaces the disposable example databases; DuckDB setup requires its CLI.
+
 """Create disposable DuckDB and SQLite databases for the La examples.
 
 Usage:

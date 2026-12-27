@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::{ast, backend::Backend, lower, parse_file, validate};
+use crate::{ast, backend::Backend, parse_file};
 
 /// Pending input. Only a final semicolon outside strings/comments submits it.
 #[derive(Default)]
@@ -154,28 +154,10 @@ impl<B: Backend> Session<B> {
                     .push(ast::Item::Expr(ast::Expr::Ident(binding.name.clone())));
             }
         }
-        let plans = lower::lower_submission(&file)
-            .map_err(|err| format!("[name/schema resolution] {err}"))?;
-        let plans = plans
-            .iter()
-            .map(|plan| {
-                validate::validate_plan(plan).map_err(|err| format!("[type/shape] {err}"))?;
-                self.backend
-                    .optimize_plan(plan)
-                    .map_err(|err| format!("[physical optimization] {err}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        self.backend
-            .check_catalog(&plans)
-            .map_err(|err| format!("[catalog] {err}"))?;
-        self.backend
-            .check_contracts(&plans)
-            .map_err(|err| format!("[backend contracts] {err}"))?;
-        let queries = plans
-            .iter()
-            .map(|plan| self.backend.compile_query(plan))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| format!("[sql] {err}"))?;
+        let queries = crate::execution::compile(&self.backend, &file)?
+            .into_iter()
+            .map(|(_, query)| query)
+            .collect::<Vec<_>>();
         let queries = &queries[..query_count];
         let parameters = crate::parameters::declarations(&file)?;
         let bindings =

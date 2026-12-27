@@ -1,3 +1,6 @@
+-- Run from the repository root:
+--   la run duckdb examples/generic_rows.la examples/v0.duckdb
+
 -- One inferred row-polymorphic filter works with two declared row shapes.
 fn positive_amount(rows) =
 rows |> filter(.AMOUNT > 0)

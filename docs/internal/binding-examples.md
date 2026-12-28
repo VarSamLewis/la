@@ -5,6 +5,11 @@ The Python, JavaScript, and TypeScript examples all read the same existing
 a bound ID. They do not create tables, insert rows, or recreate the database.
 Run the commands below from the repository root.
 
+For a guided lesson after setup, follow [query sales from Python](../tutorial/query-from-python.md)
+or [query sales from JavaScript/TypeScript](../tutorial/query-from-node.md). For
+individual tasks, see [parameter binding](../how-to/bind-query-parameters.md) and
+[results and errors](../how-to/handle-binding-results.md).
+
 ## Prepare the sample database only if needed
 
 If `examples/v0.sqlite` already exists from the example setup, reuse it. Otherwise:

@@ -5,6 +5,11 @@ napi-rs addon over the existing Rust compiler and execution layer. It supports
 CommonJS and ESM, with TypeScript declarations. This is a Node.js library, not a
 browser/WASM implementation.
 
+Start with the [JavaScript/TypeScript tutorial](../tutorial/query-from-node.md)
+for a step-by-step lesson. For task-focused recipes, see
+[bind application values](../how-to/bind-query-parameters.md) and
+[fetch results and handle errors](../how-to/handle-binding-results.md).
+
 ## Query an existing database
 
 The JavaScript and TypeScript examples query the existing SQLite `SALES` table,

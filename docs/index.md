@@ -24,6 +24,10 @@ follow the tutorials to run a query.
   including customers without sales.
 - [Test a scalar function](tutorial/example-tests.md) — check concrete examples
   without a database.
+- [Query sales from Python](tutorial/query-from-python.md) — typed parameters,
+  cursor rows, and a single-sale lookup against SQLite.
+- [Query sales from JavaScript or TypeScript](tutorial/query-from-node.md) — the
+  same La queries with async execution, object rows, and BigInt IDs.
 
 ## How-to guides
 
@@ -36,6 +40,10 @@ follow the tutorials to run a query.
   their SQL execution boundary.
 - [Use the REPL](how-to/use-the-repl.md) — interactive workflow and troubleshooting.
 - [Use native ADTs](how-to/use-native-adts.md) — create and query native/flattened storage.
+- [Bind application values safely](how-to/bind-query-parameters.md) — native
+  Python/Node parameter types, repeated queries, and injection-safe binding.
+- [Fetch results and handle errors](how-to/handle-binding-results.md) — lookup
+  misses, cursor consumption, JSON values, errors, and connection cleanup.
 
 ## Reference
 

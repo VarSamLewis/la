@@ -4,6 +4,11 @@ The `la` Python module provides a SQLite-style, query-only interface to La.
 It compiles La through the same Rust compiler and backend checks as the CLI.
 It is not a complete Python DB-API implementation and does not accept raw SQL.
 
+Start with [query sales from Python](../tutorial/query-from-python.md) for a
+step-by-step lesson. For task-focused recipes, see
+[bind application values](../how-to/bind-query-parameters.md) and
+[fetch results and handle errors](../how-to/handle-binding-results.md).
+
 ## Example
 
 Query the existing `SALES` table in the SQLite sample database, then fetch one

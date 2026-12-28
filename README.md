@@ -226,11 +226,15 @@ The [`examples/`](examples/) directory contains runnable La sources and binding 
 ## Documentation
 
 - [Tutorials](docs/tutorial/hello-world.md) — learn by doing
+- [Python binding tutorial](docs/tutorial/query-from-python.md) — query SQLite sales and fetch one row by ID
+- [JavaScript/TypeScript binding tutorial](docs/tutorial/query-from-node.md) — async queries using the same La files
 - [Install La](docs/how-to/install-la.md) — install the command or use a checkout
 - [REPL guide](docs/how-to/use-the-repl.md) — interactive workflow and troubleshooting
 - [Reusable functions](docs/how-to/write-reusable-functions.md) — scalar and relational functions
 - [Example tests](docs/how-to/write-example-tests.md) — backend-independent scalar tests and directory discovery
 - [Data assertions](docs/how-to/validate-query-data.md) — explicit validation through SQL
+- [Bind application values](docs/how-to/bind-query-parameters.md) — safe, typed Python/Node parameters
+- [Handle binding results](docs/how-to/handle-binding-results.md) — fetch rows, handle errors, and close connections
 - [Syntax and expressions](docs/reference/syntax.md) — language rules and glossary
 - [CLI reference](docs/reference/cli.md) — arguments, commands, and outputs
 - [Python API](docs/reference/python.md) — connections, cursors, and typed parameters

@@ -141,6 +141,67 @@ fn documented_native_example_tests_execute_without_a_backend() {
 }
 
 #[test]
+fn binding_tutorials_share_checked_queries_and_expected_output() {
+    let python = document("docs/tutorial/query-from-python.md");
+    let node = document("docs/tutorial/query-from-node.md");
+    let queries = blocks(&python, "la");
+    assert_eq!(queries.len(), 2);
+    assert_eq!(queries, blocks(&node, "la"));
+    for source in &queries {
+        check_source_quiet(source).unwrap();
+        check_format(source).unwrap();
+    }
+    let guide = document("docs/how-to/bind-query-parameters.md");
+    assert_eq!(blocks(&guide, "la"), vec![queries[1].clone()]);
+    let output = blocks(&python, "text");
+    assert_eq!(output.len(), 1);
+    assert_eq!(output, blocks(&node, "text"));
+    assert_eq!(
+        output,
+        blocks(&document("docs/internal/binding-examples.md"), "text")
+    );
+}
+
+#[cfg(feature = "sqlite-backend")]
+#[test]
+fn binding_tutorial_queries_return_documented_sales() {
+    use la::{backend::Backend, execution::execute, parameters::Value};
+
+    let backend = la::backend::sqlite::SqliteBackend::open(":memory:").unwrap();
+    backend
+        .run(
+            "CREATE TABLE SALES (SALE_ID INTEGER, CUSTOMER_ID INTEGER, AMOUNT REAL);\n\
+         INSERT INTO SALES VALUES (8, 5, 99.99), (9, 2, 31.0), (10, 1, 3.5), (11, 5, 12.0);",
+        )
+        .unwrap();
+    let queries = blocks(&document("docs/tutorial/query-from-python.md"), "la");
+    let result = execute(
+        &backend,
+        &queries[0],
+        [("minimum_id".into(), Value::Int(9))],
+    )
+    .unwrap();
+    let unpack = |rows: Vec<Vec<Value>>| {
+        rows.into_iter()
+            .map(|row| match row.as_slice() {
+                [Value::Int(id), Value::Int(customer), Value::Float(amount)] => {
+                    (*id, *customer, *amount)
+                }
+                _ => panic!("unexpected tutorial result types"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        unpack(result.rows),
+        vec![(9, 2, 31.0), (10, 1, 3.5), (11, 5, 12.0)]
+    );
+    let lookup = execute(&backend, &queries[1], [("sale_id".into(), Value::Int(10))]).unwrap();
+    assert_eq!(unpack(lookup.rows), vec![(10, 1, 3.5)]);
+    let missing = execute(&backend, &queries[1], [("sale_id".into(), Value::Int(999))]).unwrap();
+    assert!(missing.rows.is_empty());
+}
+
+#[test]
 fn public_language_snippets_follow_the_actual_formatter() {
     let mut files = Vec::new();
     markdown_files(Path::new("docs"), &mut files);
